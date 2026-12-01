@@ -96,9 +96,11 @@ Generate the default FSPS grid and optional variants:
 
 The result depends on the libraries compiled into the local FSPS installation.
 The grid records them in its ``fsps_libraries`` model attribute. The
-``Model`` section of the config must list them as ``libraries``, e.g.
-``[mist, c3k_lr]``, and give the FSPS version as ``sps_version``; the script
-stops if FSPS was built differently.
+``Model`` section of the config must list them as ``libraries``, in
+isochrone, spectra, dust order, and give the FSPS version as
+``sps_version``; the script stops if FSPS was built differently. Trailing
+libraries may be left out and are then not checked: ``[mist, c3k_lr]``
+accepts any dust library, while ``[mist, c3k_lr, dl07]`` checks all three.
 ``src/syncretize/incident/sps/fsps/README.md`` describes how to build each
 FSPS version with chosen libraries.
 
