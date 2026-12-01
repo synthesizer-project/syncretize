@@ -20,7 +20,7 @@ datasets and attributes.
 Example usage:
 
     # Create a grid file
-    grid = GridFile("grid.hdf5")
+    grid = GridFile("grid.hdf5", param_file="params.yaml")
 
     # Write out the common parts of the grid
     grid.write_grid_common(
@@ -34,9 +34,11 @@ Example usage:
 """
 
 from datetime import date
+from pathlib import Path
 
 import h5py
 import numpy as np
+import yaml
 from synthesizer._version import __version__ as synthesizer_version
 from synthesizer.emissions import Sed
 from synthesizer.units import has_units
@@ -44,6 +46,7 @@ from tqdm import tqdm
 from unyt import Lsun, dimensionless, unyt_array
 
 from syncretize._version import __version__ as syncretize_version
+from syncretize.parser import YAMLLoader
 from syncretize.photoionisation import EDGE_IONS, Ions, edge_wavelength
 
 #: Offset (Angstrom) of the points inserted either side of an edge.
@@ -135,6 +138,8 @@ class GridFile:
         mode (string)
             The mode used to open the file. Initialisation uses ``"w"`` and
             subsequent operations use ``"r+"``.
+        param_file (str or None)
+            The YAML parameter file stored in the ``ParameterFile`` group.
     """
 
     # Define common descriptions
@@ -150,7 +155,7 @@ class GridFile:
         "log_on_read": "Boolean, True for interpolated axes",
     }
 
-    def __init__(self, filepath):
+    def __init__(self, filepath, param_file=None):
         """
         Initialise the helper.
 
@@ -160,9 +165,38 @@ class GridFile:
             filepath (str)
                 The file path to where the file should be stored. This should
                 include the file name itself.
+            param_file (str, optional)
+                The YAML parameter file used to make the grid. Its parameters
+                and verbatim contents are written to the ``ParameterFile``
+                group so the grid can be reproduced. If its ``Model`` section
+                sets ``grid_name``, the file is named ``<grid_name>.hdf5`` (in
+                the same directory) instead of the name in ``filepath``.
         """
+        # The file is read once, here, so the stored copy is the one checked
+        self._param_contents = None
+        if param_file is not None:
+            self._param_contents = Path(param_file).read_text()
+            params = yaml.load(self._param_contents, Loader=YAMLLoader) or {}
+            # Checked before the output file is opened (and truncated)
+            if isinstance(params.get("contents"), dict):
+                raise ValueError(
+                    f"{param_file} has a 'contents' mapping, which clashes "
+                    "with the ParameterFile/contents dataset."
+                )
+
+            # A config can fix the grid's name, so a published grid is remade
+            # under its published name whatever the script would call it
+            model = params.get("Model")
+            grid_name = (
+                model.get("grid_name") if isinstance(model, dict) else None
+            )
+            if grid_name:
+                filepath = str(Path(filepath).with_name(f"{grid_name}.hdf5"))
+                print(f"Writing {filepath} (grid_name in {param_file})")
+
         # Store the filepath for posterity
         self.filepath = filepath
+        self.param_file = param_file
 
         # Setup the HDF5 file attribute
         self.hdf = None
@@ -185,9 +219,29 @@ class GridFile:
         self.hdf.attrs["synthesizer_grids_version"] = syncretize_version
         self.hdf.attrs["synthesizer_version"] = synthesizer_version
         self.hdf.attrs["date_created"] = str(date.today())
+        if self.param_file is not None:
+            self._write_param_file()
         self.hdf.close()
         self.hdf = None
         self.mode = "r+"
+
+    def _write_param_file(self):
+        """
+        Write the parameter file to the ``ParameterFile`` group.
+
+        The parameters are stored as attributes (nested mappings become
+        subgroups) and the verbatim file in the ``contents`` dataset, so
+        ``yaml.safe_load(hdf["ParameterFile/contents"][()])`` recovers it.
+        """
+        contents = self._param_contents
+        grp = self.hdf.create_group("ParameterFile")
+        _write_attrs(grp, yaml.load(contents, Loader=YAMLLoader) or {})
+        dset = grp.create_dataset(
+            "contents",
+            data=contents,
+            dtype=h5py.string_dtype(),
+        )
+        dset.attrs["path"] = str(Path(self.param_file).resolve())
 
     def _open_file(self):
         """Open the file if it isn't already open."""
@@ -793,34 +847,19 @@ class GridFile:
             params (dict)
                 A dictionary containing the metadata of the Cloudy run.
         """
+        # Refuse clashing names before touching the file, so a refused call
+        # doesn't even create the CloudyParams group
+        _check_attr_names(params)
+
         # Open the file
         self._open_file()
 
-        # Create the CloudyParams group if it doesn't exist
-        if "CloudyParams" not in self.hdf:
-            self.hdf.create_group("CloudyParams")
-        cloudy_grp = self.hdf["CloudyParams"]
-
-        # Add other parameters as attributes
-        for k, v in params.items():
-            # If v is None then convert to string None for saving in the
-            # HDF5 file.
-            if v is None:
-                v = "None"
-
-            # If the parameter is a dictionary (e.g. as used for abundances)
-            if isinstance(v, dict):
-                # Create group for this key
-                nested_grp = cloudy_grp.create_group(k)
-
-                for k2, v2 in v.items():
-                    nested_grp.attrs[k2] = v2
-
-            else:
-                cloudy_grp.attrs[k] = v
-
-        # Close the file
-        self._close_file()
+        # Write the parameters to the CloudyParams group, closing the file
+        # even if they can't be written
+        try:
+            _write_attrs(self.hdf.require_group("CloudyParams"), params)
+        finally:
+            self._close_file()
 
     def get_grid_properties(self, verbose=False):
         """Return dimensions, values, and indices for every grid point.
@@ -883,6 +922,57 @@ class GridFile:
             print(index_list)
 
         return n_axes, shape, n_models, mesh, model_list, index_list
+
+
+def _write_attrs(grp, params):
+    """
+    Write a dictionary of parameters as attributes of an HDF5 group.
+
+    Nested dictionaries become subgroups and None becomes "None". Values
+    HDF5 can't store as attributes (e.g. lists of dictionaries) are stored
+    as their string representation.
+
+    Args:
+        grp (h5py.Group)
+            The group to write to.
+        params (dict)
+            The parameters to write.
+    """
+    # Check every level before writing anything, so a clash can't leave a
+    # half-written group
+    _check_attr_names(params)
+
+    for key, value in params.items():
+        key = str(key)
+        if value is None:
+            value = "None"
+        if isinstance(value, dict):
+            _write_attrs(grp.require_group(key), value)
+            continue
+        try:
+            grp.attrs[key] = value
+        except (TypeError, ValueError):
+            grp.attrs[key] = str(value)
+
+
+def _check_attr_names(params):
+    """
+    Refuse two keys, at any nesting level, that would share an HDF5 name.
+
+    YAML keys can be numbers, HDF5 names can't, so keys are written as
+    strings and e.g. 1 and "1" would both be named "1".
+
+    Args:
+        params (dict)
+            The parameters to check.
+    """
+    names = [str(key) for key in params]
+    clashes = sorted({name for name in names if names.count(name) > 1})
+    if clashes:
+        raise ValueError(f"Parameter names {clashes} are given more than once")
+    for value in params.values():
+        if isinstance(value, dict):
+            _check_attr_names(value)
 
 
 def read_params(param_file):

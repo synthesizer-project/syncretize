@@ -3,7 +3,8 @@
 Example:
     python generate_incident_grid_variable_imf.py \
         --grid-dir path/to/grid/dir \
-        --config-file fsps/configs/variable_high_mass_slope.yaml
+        --config-file \
+        parameter_files/incident/sps/fsps/variable_high_mass_slope.yaml
 """
 
 import fsps
@@ -12,7 +13,9 @@ from unyt import Hz, Msun, angstrom, dimensionless, erg, s, yr
 
 from syncretize.grid_io import GridFile
 from syncretize.incident.sps.fsps_utils import (
+    check_fsps_version,
     expand_fsps_slopes,
+    fsps_libraries,
     imf_values_at_axis,
     load_fsps_imf_config,
 )
@@ -43,6 +46,10 @@ def _set_imf_parameters(sp, boundaries, slopes):
 
 def generate_grid(config, grid_dir, config_file):
     """Generate an FSPS grid from a validated IMF configuration."""
+    # The FSPS version is fixed when FSPS is built, so check the installation
+    # matches the config before making anything
+    check_fsps_version(config["sps_version"], fsps.__version__)
+
     fixed_boundaries = config["boundaries"]
     fixed_slopes = config["slopes"]
     fsps_slopes = expand_fsps_slopes(fixed_slopes)
@@ -55,7 +62,8 @@ def generate_grid(config, grid_dir, config_file):
         imf3=fsps_slopes[2],
     )
 
-    variant = "".join(library.decode("utf-8") for library in sp.libraries[:2])
+    libraries = fsps_libraries(sp, config["libraries"])
+    variant = "".join(libraries[:2])
     axis = config["axis"]
     model = {
         "sps_name": "fsps",
@@ -66,6 +74,7 @@ def generate_grid(config, grid_dir, config_file):
         "imf_slopes": fixed_slopes,
         "alpha_enhancement": False,
         "pyfsps_version": str(fsps.__version__),
+        "fsps_libraries": ",".join(libraries),
         "imf_config": str(config_file),
     }
     if axis is not None:
@@ -124,7 +133,7 @@ def generate_grid(config, grid_dir, config_file):
         descriptions[axis["axis_name"]] = _axis_description(config)
         log_on_read[axis["axis_name"]] = axis["log_on_read"]
 
-    out_grid = GridFile(out_filename)
+    out_grid = GridFile(out_filename, param_file=config_file)
     print(f"Writing {out_filename}", flush=True)
     out_grid.write_grid_common(
         model=model,
