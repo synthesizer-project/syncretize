@@ -8,12 +8,19 @@ Every grid is described by a YAML parameter file. There are two kinds:
 * **Cloudy parameter files**, which set the photoionisation model used to
   reprocess an incident grid.
 
-Parameter files live in ``parameter_files/`` at the repository root, which is
-laid out like ``src/syncretize``. For each incident script there is a template
-named after it (e.g. ``incident/sps/fsps/generate_incident_grid_template.yaml``)
-whose inline comments describe every key and its allowed values, so the usual
-way to make a new grid is to copy the template and edit it. This page
-describes the formats.
+The parameter files shipped with syncretize live in ``parameter_files/`` at
+the repository root. Its subdirectories mirror ``src/syncretize``, so the files
+for a script are easy to find: those for
+``src/syncretize/incident/sps/fsps/generate_incident_grid.py`` are in
+``parameter_files/incident/sps/fsps/``. Each of these directories holds a
+template named after its script (e.g.
+``generate_incident_grid_template.yaml``), whose inline comments describe
+every key and its allowed values, plus the files used for released grids.
+
+This layout is only a convention. A script reads whichever file you pass it,
+so your own parameter files can live anywhere. The usual way to make a new
+grid is to copy the template, or the closest released file, and edit it. This
+page describes the formats.
 
 YAML rules
 ----------
@@ -120,7 +127,11 @@ must be present but may be left blank to use the script's defaults:
    Prefer explicit ``values`` for released grids, so every value is visible
    in review. Some scripts read extra keys on an axis, such as ``target`` and
    ``log_on_read`` for the FSPS variable IMF. Sobol axes can only be used by
-   scripts that support them, and either every axis or none is Sobol-sampled.
+   scripts that support them. When one axis is Sobol-sampled, every entry in
+   ``Axes`` must be: a Sobol point set can't yet be combined with a regular
+   axis, as that would need the product of the two. To sample only some
+   parameters, put the others in ``Constants``, so they are fixed, or make
+   one grid per value.
 
 ``Sampling``
    Settings for the Sobol sampler: ``n_samples`` (required), ``seed`` and
