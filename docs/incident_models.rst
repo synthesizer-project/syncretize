@@ -95,10 +95,14 @@ Generate the default FSPS grid and optional variants:
        --config-file parameter_files/incident/sps/fsps/generate_incident_grid_template.yaml
 
 The result depends on the libraries compiled into the local FSPS installation.
-The grid records them in its ``fsps_libraries`` model attribute. To insist on
-particular ones, list them as ``libraries`` in the ``Model`` section of
-its config, e.g. ``[mist, miles]``; the script stops
-if FSPS was compiled with others.
+The grid records them in its ``fsps_libraries`` model attribute. The
+``Model`` section of the config must list them as ``libraries``, in
+isochrone, spectra, dust order, and give the FSPS version as
+``sps_version``; the script stops if FSPS was built differently. Trailing
+libraries may be left out and are then not checked: ``[mist, c3k_lr]``
+accepts any dust library, while ``[mist, c3k_lr, dl07]`` checks all three.
+``src/syncretize/incident/sps/fsps/README.md`` describes how to build each
+FSPS version with chosen libraries.
 
 The variable-IMF conversion adds one slope or outer mass boundary as a genuine
 grid axis:
