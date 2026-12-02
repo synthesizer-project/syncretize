@@ -47,7 +47,10 @@ key. Shapes:
         n(a) = M0 / (sqrt(2 pi) sigma a) exp(-(ln a - mu)^2 / (2 sigma^2)),
     and the a axis is its mass-median radius (micron), so
     mu = ln(a / 1 micron) - 3 sigma^2 and the number-median radius is
-    a_n = e^mu = a exp(-3 sigma^2).
+    a_n = e^mu = a exp(-3 sigma^2). Cells with (to double precision) none
+    of their mass in the optical table are NaN. A lognormal narrower than
+    the integration grid spacing is effectively evaluated at the nearest
+    grid radius.
   - powerlaw: axes (a_min, a_max), dn/da propto a^power on [a_min, a_max]
     (micron). Covers MRN-like size ranges and discrete grain-size bins.
     Cells with a_min >= a_max, or with no overlap with the optical table,
@@ -565,6 +568,12 @@ def lognormal_shape(
     mu = ln(a_m) - 3 sigma^2 for mass-median radius a_m. a_m and sigma
     broadcast against each other; the radius axis is appended last.
 
+    n is evaluated in log space and scaled so that its largest value on
+    a_grid is 1 for every cell. The scale cancels when n is normalised, and
+    keeps n from underflowing to zero everywhere when the lognormal is much
+    narrower than the grid spacing or lies far from the grid; n then
+    effectively picks out the grid radius nearest the lognormal.
+
     Args:
         a_grid_micron (NDArray)
             radius grid (micron)
@@ -574,15 +583,17 @@ def lognormal_shape(
             width in ln(a)
     Returns:
         shape (NDArray)
-            unnormalised n(a), shape broadcast(a_m, sigma) + (n_a,)
+            unnormalised n(a), peaking at 1 on a_grid in every cell, shape
+            broadcast(a_m, sigma) + (n_a,)
     """
     a_m = np.asarray(mass_median_micron, dtype=float)[..., np.newaxis]
     sig = np.asarray(sigma, dtype=float)[..., np.newaxis]
     if np.any(sig <= 0) or np.any(a_m <= 0):
         raise ValueError("mass median and sigma must be > 0")
     mu = np.log(a_m) - 3 * sig**2
-    x = np.log(a_grid_micron) - mu
-    return np.exp(-0.5 * (x / sig) ** 2) / a_grid_micron
+    ln_a = np.log(a_grid_micron)
+    log_n = -0.5 * ((ln_a - mu) / sig) ** 2 - ln_a
+    return np.exp(log_n - log_n.max(axis=-1, keepdims=True))
 
 
 def lognormal_mass_fraction(
@@ -781,9 +792,11 @@ def size_distribution(
             "a_grid": a_grid,
             "n": n,
             "w": w,
-            # an untruncated lognormal has mass at every radius, but cells
-            # far outside the table can underflow to zero (checked later)
-            "valid": None,
+            # As for a power law that misses the table, a lognormal with
+            # (to double precision) none of its mass in the table is empty.
+            # lognormal_shape never underflows, so these cells would
+            # otherwise get the opacity of the grains at the table edge.
+            "valid": frac > 0,
             "extra": {
                 "untruncated_mass_fraction": (
                     frac,
@@ -871,12 +884,15 @@ def compute_opacities(
         grain_mass = (4.0 / 3.0) * math.pi * rho * a_cm**3
         nw = dist["n"] * dist["w"]
         mass = nw @ grain_mass
-        has_mass = mass > 0
-        if dist["valid"] is not None and np.any(dist["valid"] & ~has_mass):
+        valid = dist["valid"]
+        if np.any(valid & ~(mass > 0)):
             raise RuntimeError(
-                f"{material}: cells with a valid radius range have no mass "
-                "on the integration grid"
+                f"{material}: cells with mass in the optical table's radius "
+                "range have no mass on the integration grid"
             )
+        # Empty cells are NaN. A lognormal cell outside the table still has
+        # (rescaled) mass on the grid, so validity is checked too.
+        has_mass = valid & (mass > 0)
         with np.errstate(divide="ignore", invalid="ignore"):
             scale = np.where(has_mass, 1.0 / mass, np.nan)
         nw_per_gram = nw * scale[..., np.newaxis]

@@ -35,8 +35,9 @@ Constants:
 #   n(a) = M0 / (sqrt(2 pi) sigma a) exp(-(ln a - mu)^2 / (2 sigma^2)),
 # and a is its mass-median radius, so mu = ln(a / 1 micron) - 3 sigma^2.
 #
-# The power law cells with a_min >= a_max, or whose range misses the optical
-# table, are empty (NaN). A size distribution partly outside the table's radii
+# Power-law cells with a_min >= a_max, or whose range misses the optical
+# table, and lognormal cells with (to double precision) none of their mass in
+# the table are empty (NaN). A size distribution partly outside the table's radii
 # (silicate, graphite: 0.001 - 10 micron; PAHs: 3.548e-4 - 0.01 micron) is
 # cut off there and the rest rescaled to one gram; the grid stores how much
 # was cut off (untruncated_mass_fraction, or integrated_a_min/max).

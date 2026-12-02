@@ -238,6 +238,45 @@ def test_unit_mass_per_gram(synthetic_tables):
     np.testing.assert_allclose(mass, 1.0, rtol=1e-12)
 
 
+def test_narrow_lognormal_uses_nearest_grid_radius(synthetic_tables):
+    # sigma = 1e-4 is far narrower than the integration grid spacing in ln a
+    # (about 0.018), and no grid radius lies within ~40 sigma of a = 0.01:
+    # evaluated directly, n(a) would underflow to zero everywhere and the
+    # cell would be NaN although all of its mass is in the table
+    res = dl.compute_opacities(_lognormal([0.01], [1e-4], ["silicate"]))
+    mat = res["materials"]["silicate"]
+    a_grid = mat["a_grid"]
+    nearest = np.argmin(np.abs(np.log(a_grid / 0.01)))
+    assert np.abs(np.log(a_grid[nearest] / 0.01)) > 40 * 1e-4
+
+    # The cell holds one gram of grains all at the nearest grid radius, so
+    # kappa is that grain size's opacity per unit mass
+    table = _synthetic_table("silicate", ".")
+    Q = dl.efficiencies_on_grid(table, res["wav"])
+    a_i = a_grid[nearest : nearest + 1]
+    grain_mass = 4 / 3 * math.pi * mat["rho"] * (a_i * dl.MICRON_TO_CM) ** 3
+    for ct in dl.CURVE_TYPES:
+        expected = dl.build_kernel(table["radii"], Q[ct], a_i)[:, 0]
+        np.testing.assert_allclose(
+            mat["kappa"][ct][0, 0], expected / grain_mass, rtol=1e-6
+        )
+
+
+def test_lognormal_outside_table_is_nan(synthetic_tables):
+    # a = 1000 micron with sigma = 0.1 has no mass in the 0.001 - 10 micron
+    # table (to double precision), so it is empty rather than given the
+    # opacity of the grains at the table edge. a = 5 micron is partly
+    # inside and is kept.
+    res = dl.compute_opacities(_lognormal([5.0, 1e3], [0.1], ["silicate"]))
+    mat = res["materials"]["silicate"]
+    frac = mat["extra"]["untruncated_mass_fraction"][0]
+    assert frac[0, 0] > 0 and frac[1, 0] == 0
+    for ct in dl.CURVE_TYPES:
+        assert np.all(np.isfinite(mat["kappa"][ct][0, 0]))
+        assert np.all(np.isnan(mat["kappa"][ct][1, 0]))
+    assert np.all(np.isnan(mat["n_per_gram"][1, 0]))
+
+
 def test_grid_nodes_match_single_node_runs(synthetic_tables):
     a, sigmas = [0.003, 0.03, 0.3], [0.3, 0.7]
     grid = dl.compute_opacities(_lognormal(a, sigmas))["materials"]

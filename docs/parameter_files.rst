@@ -313,7 +313,8 @@ next to the grid, as ``<grid-dir>/<grid_name>_example.png``.
    * - Axes ``a``, ``sigma``
      - ``lognormal``: the mass-median radius (micron) and the width in ln a.
        The lognormal is defined in number, so its μ is
-       ln(a / 1 micron) − 3σ\ :sup:`2`.
+       ln(a / 1 micron) − 3σ\ :sup:`2`. Cells with (to double precision)
+       none of their mass in the optical table are empty (NaN).
    * - Axes ``a_min``, ``a_max``
      - ``powerlaw``: the radius cut-offs (micron). Cells with ``a_min`` ≥
        ``a_max`` are empty (NaN). For size bins, give the lower bin edges as
