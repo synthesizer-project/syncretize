@@ -1,6 +1,7 @@
 """Tests for the Draine & Li dust opacity script (no downloads)."""
 
 import math
+from pathlib import Path
 
 import h5py
 import numpy as np
@@ -12,11 +13,13 @@ import syncretize.dust.create_dustextcurve_draine_li as dl
 # np.trapezoid needs numpy >= 2 (not available on Python 3.8)
 trapezoid = getattr(np, "trapezoid", None) or np.trapz
 
+PARAMETER_FILES = Path(__file__).parents[1] / "parameter_files" / "dust"
+
 GRAIN_RADII = np.geomspace(1e-3, 10.0, 20)
 PAH_RADII = np.geomspace(3.548e-4, 1e-2, 12)
 
 
-def _synthetic_table(material, data_dir):
+def _synthetic_table(material, data_dir, download=False):
     """Smooth stand-in for a Draine table, wavelengths decreasing."""
     radii = PAH_RADII if material.startswith("pah") else GRAIN_RADII
     wav = np.geomspace(1e3, 1e-3, 40)
@@ -37,23 +40,37 @@ def synthetic_tables(monkeypatch):
     monkeypatch.setattr(dl, "load_optical_table", _synthetic_table)
 
 
-def _lognormal(a, sigma, materials=("silicate", "graphite"), **extra):
-    return {
-        "shape": "lognormal",
-        "materials": list(materials),
-        "axes": {"a": a, "sigma": sigma},
-        **extra,
-    }
+def _lognormal(a, sigma, materials=("silicate", "graphite"), **constants):
+    """Checked parameters of a lognormal grid (Model, Constants, Axes)."""
+    return dl.parse_params(
+        {"shape": "lognormal", "materials": list(materials)},
+        constants,
+        {"a": a, "sigma": sigma},
+    )
 
 
-def _powerlaw(a_min, a_max, materials=("silicate", "graphite"), **extra):
-    return {
-        "shape": "powerlaw",
-        "materials": list(materials),
-        "power": -3.5,
-        "axes": {"a_min": a_min, "a_max": a_max},
-        **extra,
-    }
+def _powerlaw(a_min, a_max, materials=("silicate", "graphite"), **constants):
+    """Checked parameters of a power-law grid (MRN unless power is given)."""
+    return dl.parse_params(
+        {"shape": "powerlaw", "materials": list(materials)},
+        {"power": -3.5, **constants},
+        {"a_min": a_min, "a_max": a_max},
+    )
+
+
+def _write_param_file(path, model, constants, axes):
+    """Write a parameter file in the Model/Constants/Axes/Sampling form."""
+    lines = ["Model:"]
+    lines += [f"  {key}: {value}" for key, value in model.items()]
+    lines += ["Constants:"]
+    lines += [f"  {key}: {value}" for key, value in constants.items()]
+    lines += ["Axes:"]
+    for name, entry in axes.items():
+        lines += [f"  - name: {name}"]
+        lines += [f"    {key}: {value}" for key, value in entry.items()]
+    lines += ["Sampling:"]
+    path.write_text("\n".join(lines) + "\n")
+    return path
 
 
 def test_restricted_weights_integrate_between_nodes_only():
@@ -89,12 +106,79 @@ def test_lognormal_mass_fraction_matches_numerical_integral():
     assert frac == pytest.approx(expected, rel=1e-4)
 
 
-def test_axis_spacing():
-    a = dl.axis_values({"min": 0.001, "max": 1.0, "n": 4}, "a")
-    np.testing.assert_allclose(a, [0.001, 0.01, 0.1, 1.0])
-    s = dl.axis_values({"min": 0.1, "max": 0.4, "n": 4}, "sigma")
-    np.testing.assert_allclose(s, [0.1, 0.2, 0.3, 0.4])
-    np.testing.assert_array_equal(dl.axis_values(0.75, "sigma"), [0.75])
+def test_load_config_reads_parameter_file(tmp_path):
+    path = _write_param_file(
+        tmp_path / "params.yaml",
+        {
+            "grid_name": "my_grid",
+            "shape": "lognormal",
+            "materials": "[silicate]",
+        },
+        {"n_a_int": 50, "densities": "{silicate: 3.0}"},
+        {
+            "a": {"type": "log-range", "min": 0.001, "max": 1.0, "n": 4},
+            "sigma": {"type": "values", "values": "[0.75]"},
+        },
+    )
+    cfg = dl.load_config(str(path))
+    assert cfg["grid_name"] == "my_grid"
+    assert list(cfg["axes"]) == ["a", "sigma"]
+    np.testing.assert_allclose(cfg["axes"]["a"], [0.001, 0.01, 0.1, 1.0])
+    np.testing.assert_array_equal(cfg["axes"]["sigma"], [0.75])
+    assert cfg["n_a_int"] == 50
+    assert cfg["densities"] == {"silicate": 3.0}
+    assert cfg["power"] is None
+
+
+@pytest.mark.parametrize(
+    "constants, axes, message",
+    [
+        ({"foo": 1}, None, "unknown Constants keys"),
+        (
+            {},
+            {"a": {"type": "values", "values": "[0.1, 0.01]"}},
+            "strictly increasing",
+        ),
+        ({}, {"b": {"type": "values", "values": "[0.1]"}}, "must be one of"),
+    ],
+)
+def test_load_config_rejects_bad_format(tmp_path, constants, axes, message):
+    axes = axes or {"a": {"type": "values", "values": "[0.1]"}}
+    axes.setdefault("sigma", {"type": "values", "values": "[0.75]"})
+    path = _write_param_file(
+        tmp_path / "params.yaml",
+        {"shape": "lognormal", "materials": "[silicate]"},
+        constants,
+        axes,
+    )
+    with pytest.raises(ValueError, match=message):
+        dl.load_config(str(path))
+
+
+@pytest.mark.parametrize(
+    "path",
+    sorted(PARAMETER_FILES.glob("*.yaml")),
+    ids=lambda path: path.name,
+)
+def test_shipped_parameter_files_load(path):
+    cfg = dl.load_config(str(path))
+    assert cfg["grid_name"]
+    if "graphite_silicate" in path.name:
+        assert set(cfg["materials"]) == {"graphite", "silicate"}
+    if "_pah_" in path.name:
+        assert cfg["family"] == "pah"
+
+
+def test_missing_table_needs_download(monkeypatch, tmp_path):
+    with pytest.raises(FileNotFoundError, match="--download"):
+        dl.load_optical_table("silicate", str(tmp_path))
+
+    def fake_download(url, timeout=30.0):
+        raise RuntimeError(f"downloading {url}")
+
+    monkeypatch.setattr(dl, "download_bytes", fake_download)
+    with pytest.raises(RuntimeError, match="Sil_81.gz"):
+        dl.load_optical_table("silicate", str(tmp_path), download=True)
 
 
 def test_unit_mass_per_gram(synthetic_tables):
@@ -154,39 +238,47 @@ def test_powerlaw_matches_direct_integral(synthetic_tables):
 
 
 @pytest.mark.parametrize(
-    "params, message",
+    "model, constants, axes, message",
     [
-        ({**_lognormal(0.1, 0.5), "components": []}, "Unknown top-level"),
-        ({**_lognormal(0.1, 0.5), "shape": "gaussian"}, "shape must be"),
-        (_lognormal(0.1, 0.5, ["silicate", "iron"]), "Unknown materials"),
+        ({"shape": "gaussian"}, {}, {}, "shape must be"),
+        ({"materials": ["silicate", "iron"]}, {}, None, "Unknown materials"),
         (
-            _lognormal(0.1, 0.5, ["silicate", "silicate"]),
+            {"materials": ["silicate", "silicate"]},
+            {},
+            None,
             "must not repeat",
         ),
         (
-            _lognormal(0.1, 0.5, ["silicate", "pah_neutral"]),
+            {"materials": ["silicate", "pah_neutral"]},
+            {},
+            None,
             "one family",
         ),
+        ({}, {}, {"a": [0.1]}, "must be exactly"),
+        ({}, {"power": -3.5}, None, "only used by shape powerlaw"),
+        ({"shape": "powerlaw"}, {}, None, "power is required"),
+        ({}, {}, {"a": [0.0, 0.1], "sigma": [0.5]}, "must be > 0"),
+        ({}, {"n_a_int": 1}, None, "n_a_int must be an integer"),
+        ({}, {"n_a_int": 50.5}, None, "n_a_int must be an integer"),
         (
-            {**_lognormal(0.1, 0.5), "axes": {"a": 0.1}},
-            "must be exactly",
+            {},
+            {"densities": {"graphite": 2.24}},
+            None,
+            "not in Model.materials",
         ),
-        (_lognormal(0.1, 0.5, power=-3.5), "only used by shape powerlaw"),
-        (
-            {k: v for k, v in _powerlaw(0.01, 0.1).items() if k != "power"},
-            "power is required",
-        ),
-        (_lognormal([0.1, 0.01], 0.5), "strictly increasing"),
-        (_lognormal(0.1, [0.0, 0.5]), "must be > 0"),
-        (
-            _lognormal({"min": 0.01, "max": 0.1}, 0.5),
-            "exactly min, max and n",
-        ),
+        ({}, {"densities": {"silicate": -1}}, None, "positive number"),
     ],
 )
-def test_invalid_params_raise(params, message):
+def test_invalid_params_raise(model, constants, axes, message):
+    model = {"shape": "lognormal", "materials": ["silicate"], **model}
+    if axes is None:
+        axes = (
+            {"a_min": [0.01], "a_max": [0.1]}
+            if model["shape"] == "powerlaw"
+            else {"a": [0.1], "sigma": [0.5]}
+        )
     with pytest.raises(ValueError, match=message):
-        dl.parse_params(params)
+        dl.parse_params(model, constants, axes)
 
 
 def _decode(values):
@@ -194,14 +286,25 @@ def _decode(values):
 
 
 def test_write_grid_layout(synthetic_tables, tmp_path):
-    params = _lognormal(
-        {"min": 0.001, "max": 0.01, "n": 3},
-        {"min": 0.2, "max": 0.8, "n": 4},
-        ["pah_ionised", "pah_neutral"],
+    param_file = _write_param_file(
+        tmp_path / "params.yaml",
+        {
+            "grid_name": "opacities",
+            "shape": "lognormal",
+            "materials": "[pah_ionised, pah_neutral]",
+        },
+        {},
+        {
+            "a": {"type": "log-range", "min": 0.001, "max": 0.01, "n": 3},
+            "sigma": {"type": "linear-range", "min": 0.2, "max": 0.8, "n": 4},
+        },
     )
-    results = dl.compute_opacities(params)
-    path = tmp_path / "opacities.hdf5"
-    dl.write_grid(str(path), params, results)
+    results = dl.compute_opacities(dl.load_config(str(param_file)))
+    # Named after Model.grid_name, whatever the path says
+    path = dl.write_grid(
+        str(tmp_path / "other_name.hdf5"), results, str(param_file)
+    )
+    assert Path(path) == tmp_path / "opacities.hdf5"
 
     with h5py.File(path, "r") as hf:
         assert _decode(hf.attrs["axes"]) == ["a", "sigma"]
@@ -225,7 +328,11 @@ def test_write_grid_layout(synthetic_tables, tmp_path):
         frac = hf["untruncated_mass_fraction/pahionised"]
         assert frac.shape == (3, 4)
         assert hf["Model"].attrs["shape"] == "lognormal"
-        assert "paramfile" in hf["Model"].attrs
+        # The parameter file is stored verbatim, as for incident grids
+        contents = hf["ParameterFile/contents"][()]
+        if isinstance(contents, bytes):
+            contents = contents.decode()
+        assert contents == param_file.read_text()
         truncation = hf["Model"].attrs["truncation"]
         assert "untruncated_mass_fraction" in truncation
         assert "[0.0003548, 0.01] um" in truncation
@@ -242,7 +349,7 @@ def test_write_grid_layout(synthetic_tables, tmp_path):
 def test_synthesizer_grid_reads_output(synthetic_tables, tmp_path, params):
     Grid = pytest.importorskip("synthesizer.grid").Grid
     results = dl.compute_opacities(params)
-    dl.write_grid(str(tmp_path / "opacities.hdf5"), params, results)
+    dl.write_grid(str(tmp_path / "opacities.hdf5"), results)
 
     grid = Grid("opacities", str(tmp_path), ignore_lines=True)
     assert grid.axes == list(results["axes"])

@@ -39,7 +39,10 @@ Two opacities are written for every material:
 One parameter file makes one grid: a single size-distribution shape, the
 materials of one family (grains: silicate, graphite; pah: pah_ionised,
 pah_neutral, whose optical tables cover different radii and wavelengths)
-and axes shared by all of them. Shapes (see params/*.yaml):
+and axes shared by all of them. Parameter files use the Model / Constants /
+Axes / Sampling form of syncretize's incident scripts; see
+parameter_files/dust/create_dustextcurve_draine_li_template.yaml for every
+key. Shapes:
   - lognormal: axes (a, sigma). The lognormal is defined in number,
         n(a) = M0 / (sqrt(2 pi) sigma a) exp(-(ln a - mu)^2 / (2 sigma^2)),
     and the a axis is its mass-median radius (micron), so
@@ -61,13 +64,19 @@ Output layout (readable by synthesizer's Grid):
   powerlaw:  /integrated_a_min/<material>, /integrated_a_max/<material>,
              the radius range actually integrated in each cell, (*axes)
 
+The parameter file is stored verbatim in the grid's ParameterFile group.
+
 Usage:
-  python create_dustextcurve_draine_li.py \
-      --paramfile params/draine_li_grains_lognormal.yaml \
+  python src/syncretize/dust/create_dustextcurve_draine_li.py \
+      --config-file parameter_files/dust/<params>.yaml \
+      --grid-dir <grid-dir> --input-dir <input-dir> [--download] \
       [--plot-example] [--show-plot]
+
+As for the SPS scripts, the Draine optical tables are read from
+<input-dir>/draine_li; with --download, missing tables are downloaded there
+first.
 """
 
-import argparse
 import gzip
 import io
 import math
@@ -78,16 +87,15 @@ import h5py
 import matplotlib.pyplot as plt
 import numpy as np
 import requests
-import yaml
 from matplotlib.axes import Axes
 from numpy.typing import NDArray
 from scipy.interpolate import interp1d
 from scipy.special import erf
-from synthesizer import GRID_DIR
 from synthesizer.emission_models.attenuation import Calzetti2000, GrainModels
 from unyt import Angstrom, cm, dimensionless, g, um
 
 from syncretize.grid_io import GridFile
+from syncretize.parser import Parser, load_params
 
 DRAINE_URL = "https://www.astro.princeton.edu/~draine/dust/diel"
 MODEL_URL = "https://www.astro.princeton.edu/~draine/dust/dust.diel.html"
@@ -144,8 +152,8 @@ SHAPE_AXES = {
     "lognormal": ("a", "sigma"),
     "powerlaw": ("a_min", "a_max"),
 }
-# Radius axes (micron): log-spaced when given as {min, max, n}, stored in
-# micron and interpolated in log by synthesizer. Other axes are linear.
+# Radius axes (micron): stored in micron and interpolated in log by
+# synthesizer. Other axes are interpolated linearly.
 RADIUS_AXES = {"a", "a_min", "a_max"}
 AXIS_DESCRIPTIONS = {
     "a": (
@@ -158,16 +166,15 @@ AXIS_DESCRIPTIONS = {
     "a_min": "Lower radius cut-off of the power law (micron)",
     "a_max": "Upper radius cut-off of the power law (micron)",
 }
-TOP_LEVEL_KEYS = {
-    "output",
-    "data_dir",
-    "n_a_int",
-    "densities",
-    "shape",
-    "materials",
-    "axes",
-    "power",
-}
+# Keys the parameter file accepts in its Model and Constants sections
+MODEL_KEYS = ("shape", "materials")
+CONSTANT_KEYS = ("power", "n_a_int", "densities")
+# Default number of log-spaced integration points per material
+DEFAULT_N_A_INT = 500
+
+#: The subdirectory of --input-dir holding the optical tables, as for the
+#: SPS scripts' <input-dir>/<sps_name>
+INPUT_SUBDIR = "draine_li"
 
 
 def download_bytes(url: str, timeout: float = 30.0) -> bytes:
@@ -324,24 +331,34 @@ def parse_draine_file_lines(
     return a_grid, wav_grid, Qext.T, Qabs.T, Qsca.T, gcos.T
 
 
-def load_optical_table(material: str, data_dir: str) -> Dict[str, NDArray]:
+def load_optical_table(
+    material: str, data_dir: str, download: bool = False
+) -> Dict[str, NDArray]:
     """
-    Load a material's Draine optical table, downloading and caching the
-    uncompressed text in data_dir if it is not already there.
+    Load a material's Draine optical table from data_dir, first downloading
+    and caching the uncompressed text there if it is missing and download
+    is set.
 
     Args:
         material (string)
             key of MATERIALS
         data_dir (string)
             directory where the uncompressed tables are cached
+        download (bool)
+            download the table if it is not in data_dir
     Returns:
         dict with radii (micron), wav (micron), Qext, Qabs, Qsca and g, the
         last four of shape (len(wav), len(radii))
     """
     table = MATERIALS[material]["table"]
-    Path(data_dir).mkdir(parents=True, exist_ok=True)
     savename = str(Path(data_dir) / f"{table}.txt")
     if not Path(savename).exists():
+        if not download:
+            raise FileNotFoundError(
+                f"{savename} not found; pass --download to fetch the Draine "
+                f"tables, or --input-dir to read them from elsewhere"
+            )
+        Path(data_dir).mkdir(parents=True, exist_ok=True)
         gz_bytes = download_bytes(f"{DRAINE_URL}/{table}.gz")
         read_gz_lines(gz_bytes, savename=savename)
     radii, wav, Qext, Qabs, Qsca, gcos = parse_draine_file_lines(savename)
@@ -595,71 +612,44 @@ def lognormal_mass_fraction(
     return 0.5 * (erf(z_hi) - erf(z_lo))
 
 
-def axis_values(spec: Any, name: str) -> NDArray:
+def parse_params(
+    model: Dict[str, Any],
+    constants: Dict[str, Any],
+    axes: Dict[str, NDArray],
+) -> Dict[str, Any]:
     """
-    Axis values from {min, max, n} (log-spaced for radius axes, linear
-    otherwise) or from an explicit value or increasing list.
+    Check the parameters for one grid and collect them.
+
+    The checks that only depend on the parameter file format (sections,
+    known keys, axis types and strictly increasing values) are done by
+    syncretize.parser.load_params; these are the dust-specific ones.
 
     Args:
-        spec (dict, list or float)
-            axis specification from the parameter file
-        name (string)
-            axis name
-    Returns:
-        values (NDArray)
-    """
-    what = f"axes.{name}"
-    if isinstance(spec, dict):
-        if set(spec) != {"min", "max", "n"}:
-            raise ValueError(f"{what} needs exactly min, max and n")
-        lo, hi, n = float(spec["min"]), float(spec["max"]), int(spec["n"])
-        if n < 2 or not hi > lo or lo <= 0:
-            raise ValueError(f"{what} needs n >= 2 and max > min > 0")
-        spacing = np.geomspace if name in RADIUS_AXES else np.linspace
-        values = spacing(lo, hi, n)
-        values[0], values[-1] = lo, hi
-        return values
-    values = np.atleast_1d(np.asarray(spec, dtype=float))
-    if values.ndim != 1 or values.size < 1 or np.any(np.diff(values) <= 0):
-        raise ValueError(
-            f"{what} must be a value or a strictly increasing list"
-        )
-    if np.any(values <= 0):
-        raise ValueError(f"{what} values must be > 0")
-    return values
-
-
-def parse_params(params: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Validate the parameter file and build the grid axes.
-
-    Args:
-        params (dict)
-            parsed YAML parameter file
+        model (dict)
+            the Model section: shape and materials
+        constants (dict)
+            the Constants section: power (powerlaw only), and optionally
+            n_a_int and densities
+        axes (dict)
+            axis name -> values, as built from the Axes section
     Returns:
         dict with shape, materials, family, axes (name -> values, in
-        array-dimension order), power (powerlaw only) and densities
+        array-dimension order), power (powerlaw only), densities and n_a_int
     """
-    unknown = set(params) - TOP_LEVEL_KEYS
-    if unknown:
-        raise ValueError(
-            f"Unknown top-level parameter file keys: {sorted(unknown)}"
-        )
-
-    shape = params.get("shape")
+    shape = model.get("shape")
     if shape not in SHAPE_AXES:
-        raise ValueError(f"shape must be one of {sorted(SHAPE_AXES)}")
+        raise ValueError(f"Model.shape must be one of {sorted(SHAPE_AXES)}")
 
-    materials = params.get("materials")
+    materials = model.get("materials")
     if not isinstance(materials, list) or not materials:
-        raise ValueError("materials must be a non-empty list")
+        raise ValueError("Model.materials must be a non-empty list")
     bad = [m for m in materials if m not in MATERIALS]
     if bad:
         raise ValueError(
             f"Unknown materials {bad}; must be one of {sorted(MATERIALS)}"
         )
     if len(set(materials)) != len(materials):
-        raise ValueError("materials must not repeat")
+        raise ValueError("Model.materials must not repeat")
     families = {MATERIALS[m]["family"] for m in materials}
     if len(families) > 1:
         groups = {
@@ -667,30 +657,63 @@ def parse_params(params: Dict[str, Any]) -> Dict[str, Any]:
             for f in sorted({v["family"] for v in MATERIALS.values()})
         }
         raise ValueError(
-            "materials must all be from one family, since their optical "
-            f"tables share radii and wavelengths: {groups}. Use one "
+            "Model.materials must all be from one family, since their "
+            f"optical tables share radii and wavelengths: {groups}. Use one "
             "parameter file per family."
         )
 
-    axes_spec = params.get("axes")
     expected = SHAPE_AXES[shape]
-    if not isinstance(axes_spec, dict) or set(axes_spec) != set(expected):
-        raise ValueError(f"axes for shape {shape} must be exactly {expected}")
-    axes = {name: axis_values(axes_spec[name], name) for name in expected}
+    if set(axes) != set(expected):
+        raise ValueError(
+            f"Axes for shape {shape} must be exactly {list(expected)}, "
+            f"got {list(axes)}"
+        )
+    axes = {
+        name: np.atleast_1d(np.asarray(axes[name], dtype=float))
+        for name in expected
+    }
+    for name, values in axes.items():
+        if np.any(values <= 0):
+            raise ValueError(f"Axis {name} values must be > 0")
 
     if shape == "powerlaw":
-        if "power" not in params:
-            raise ValueError("power is required for shape powerlaw")
-        power = float(params["power"])
+        if constants.get("power") is None:
+            raise ValueError("Constants.power is required for shape powerlaw")
+        power = float(constants["power"])
     else:
-        if "power" in params:
-            raise ValueError("power is only used by shape powerlaw")
+        if constants.get("power") is not None:
+            raise ValueError("Constants.power is only used by shape powerlaw")
         power = None
 
-    densities = params.get("densities") or {}
-    unknown = set(densities) - set(MATERIALS)
+    n_a_int = constants.get("n_a_int")
+    n_a_int = DEFAULT_N_A_INT if n_a_int is None else n_a_int
+    if (
+        isinstance(n_a_int, bool)
+        or not isinstance(n_a_int, int)
+        or (n_a_int < 2)
+    ):
+        raise ValueError("Constants.n_a_int must be an integer >= 2")
+
+    densities = constants.get("densities") or {}
+    if not isinstance(densities, dict):
+        raise ValueError(
+            "Constants.densities must map materials to densities (g cm^-3)"
+        )
+    unknown = set(densities) - set(materials)
     if unknown:
-        raise ValueError(f"Unknown materials in densities: {sorted(unknown)}")
+        raise ValueError(
+            f"Constants.densities has materials not in Model.materials: "
+            f"{sorted(unknown)}"
+        )
+    for material, rho in densities.items():
+        if (
+            isinstance(rho, bool)
+            or not isinstance(rho, (int, float))
+            or (not rho > 0)
+        ):
+            raise ValueError(
+                f"Constants.densities.{material} must be a positive number"
+            )
 
     return {
         "shape": shape,
@@ -698,8 +721,30 @@ def parse_params(params: Dict[str, Any]) -> Dict[str, Any]:
         "family": families.pop(),
         "axes": axes,
         "power": power,
-        "densities": densities,
+        "densities": {m: float(rho) for m, rho in densities.items()},
+        "n_a_int": n_a_int,
     }
+
+
+def load_config(path: str) -> Dict[str, Any]:
+    """
+    Read and check a parameter file (see parse_params for the result).
+
+    Args:
+        path (string)
+            the YAML parameter file
+    Returns:
+        dict, as returned by parse_params, plus grid_name (or None)
+    """
+    config = load_params(
+        path,
+        model_keys=MODEL_KEYS,
+        constant_keys=CONSTANT_KEYS,
+        axis_names=tuple(AXIS_DESCRIPTIONS),
+    )
+    cfg = parse_params(config.model, config.constants, config.axes)
+    cfg["grid_name"] = config.model.get("grid_name")
+    return cfg
 
 
 def size_distribution(
@@ -782,26 +827,32 @@ def size_distribution(
     }
 
 
-def compute_opacities(params: Dict[str, Any]) -> Dict[str, Any]:
+def compute_opacities(
+    cfg: Dict[str, Any], data_dir: str = ".", download: bool = False
+) -> Dict[str, Any]:
     """
     Compute the extinction and attenuation mass opacities of every material
     on the parameter file's grid.
 
     Args:
-        params (dict)
-            parsed YAML parameter file
+        cfg (dict)
+            checked parameters, from parse_params or load_config
+        data_dir (string)
+            directory holding (or to hold) the Draine optical tables
+        download (bool)
+            download any missing optical table into data_dir
     Returns:
         dict with wav (micron), shape, family, axes, power and materials
         (material -> dict with kappa (curve type -> (*axes, n_wavelength)
         in cm^2 g^-1), a_grid (micron), n_per_gram ((*axes, n_a), grains
         per gram per cm), rho, table range and extra datasets)
     """
-    cfg = parse_params(params)
-    data_dir = params.get("data_dir", ".")
-    n_a_int = int(params.get("n_a_int", 500))
+    n_a_int = cfg["n_a_int"]
     grid_shape = tuple(v.size for v in cfg["axes"].values())
 
-    tables = {m: load_optical_table(m, data_dir) for m in cfg["materials"]}
+    tables = {
+        m: load_optical_table(m, data_dir, download) for m in cfg["materials"]
+    }
 
     # Common wavelength grid: union of this family's tables
     wav = np.unique(np.concatenate([t["wav"] for t in tables.values()]))
@@ -882,18 +933,21 @@ def compute_opacities(params: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def write_grid(
-    path: str, params: Dict[str, Any], results: Dict[str, Any]
-) -> None:
+    path: str, results: Dict[str, Any], param_file: Optional[str] = None
+) -> str:
     """
     Write the opacities to an HDF5 file (layout in the module docstring).
 
     Args:
         path (string)
             output file path
-        params (dict)
-            parsed YAML parameter file (stored in the Model metadata)
         results (dict)
             output of compute_opacities
+        param_file (string, optional)
+            the parameter file, stored verbatim in the ParameterFile group;
+            if it sets Model.grid_name the file is named after it
+    Returns:
+        the path of the written file
     """
     model: Dict[str, Any] = {
         "model_name": "Draine & Li dust mass opacities",
@@ -907,7 +961,6 @@ def write_grid(
         "shape": results["shape"],
         "family": results["family"],
         "materials": ", ".join(results["materials"]),
-        "paramfile": yaml.safe_dump(params, sort_keys=False),
     }
     if results["shape"] == "lognormal":
         model["lognormal_definition"] = (
@@ -944,7 +997,7 @@ def write_grid(
         "table edges."
     )
 
-    out_grid = GridFile(path)
+    out_grid = GridFile(path, param_file=param_file)
     out_grid.write_model_metadata(model)
 
     # Axes in the layout synthesizer's Grid expects
@@ -1001,18 +1054,10 @@ def write_grid(
 
     # Each curve group also exposes the shared wavelength through a soft
     # link to /wavelength, so the data is stored only once
-    with h5py.File(path, "a") as hf:
+    with h5py.File(out_grid.filepath, "a") as hf:
         for ct in CURVE_TYPES:
             hf[f"{ct}_curves/wavelength"] = h5py.SoftLink("/wavelength")
-
-
-def load_paramfile(path: str) -> Dict[str, Any]:
-    """Read the YAML parameter file."""
-    with open(path, "r") as stream:
-        params = yaml.safe_load(stream)
-    if not isinstance(params, dict):
-        raise ValueError(f"{path} does not contain a YAML mapping")
-    return params
+    return out_grid.filepath
 
 
 def plot_extinction_curve(
@@ -1188,7 +1233,8 @@ def plot_example(
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(
+    # --grid-dir, --input-dir and --download come from syncretize's Parser
+    parser = Parser(
         description=(
             "Build a grid of dust mass opacities from Draine optical tables "
             "for the materials and size-distribution axes in a YAML "
@@ -1196,15 +1242,18 @@ if __name__ == "__main__":
         )
     )
     parser.add_argument(
-        "--paramfile",
+        "--config-file",
         type=str,
         required=True,
-        help="path to the YAML parameter file (see params/)",
+        help="the YAML parameter file (see parameter_files/dust/)",
     )
     parser.add_argument(
         "--plot-example",
         action="store_true",
-        help="plot the curves for an example dust mix (EXAMPLE_DTG)",
+        help=(
+            "plot the curves for an example dust mix (EXAMPLE_DTG), saved "
+            "as <grid-dir>/<grid name>_example.png"
+        ),
     )
     parser.add_argument(
         "--show-plot",
@@ -1212,17 +1261,27 @@ if __name__ == "__main__":
         help="show the extinction curve plot",
     )
     args = parser.parse_args()
+    if args.input_dir is None:
+        parser.error(
+            "--input-dir is required: the optical tables are read from "
+            "(or, with --download, saved to) <input-dir>/draine_li"
+        )
 
-    params = load_paramfile(args.paramfile)
-    output = params.get("output") or {}
-    grid_loc = output.get("grid_loc", GRID_DIR)
-    grid_name = output.get("grid_name", Path(args.paramfile).stem)
+    cfg = load_config(args.config_file)
+    grid_name = cfg["grid_name"] or Path(args.config_file).stem
 
-    results = compute_opacities(params)
+    results = compute_opacities(
+        cfg,
+        data_dir=f"{args.input_dir}/{INPUT_SUBDIR}",
+        download=args.download,
+    )
 
-    Path(grid_loc).mkdir(parents=True, exist_ok=True)
-    path = f"{grid_loc}/{grid_name}.hdf5"
-    write_grid(path, params, results)
+    Path(args.grid_dir).mkdir(parents=True, exist_ok=True)
+    path = write_grid(
+        f"{args.grid_dir}/{grid_name}.hdf5",
+        results,
+        param_file=args.config_file,
+    )
     print(f"Saved dust opacity grid to: {path}")
 
     if args.plot_example:
@@ -1234,6 +1293,11 @@ if __name__ == "__main__":
             "pah_ionised": 0.00005,
             "pah_neutral": 0.00005,
         }
+        # Saved next to the grid, as <grid-dir>/<grid name>_example.png
+        grid_path = Path(path)
         plot_example(
-            results, EXAMPLE_DTG, f"{grid_name}_example.png", args.show_plot
+            results,
+            EXAMPLE_DTG,
+            str(grid_path.with_name(f"{grid_path.stem}_example.png")),
+            args.show_plot,
         )

@@ -1,0 +1,15 @@
+# MRN silicate/graphite on a grid of lower and upper size cut-offs.
+Model:
+  grid_name: dust_extcurve_draine_li_graphite_silicate_mrn_grid
+  shape: powerlaw
+  materials: [silicate, graphite]
+Constants:
+  power: -3.5
+Axes:
+  - name: a_min
+    type: values
+    values: [0.005, 0.01, 0.03, 0.1]
+  - name: a_max
+    type: values
+    values: [0.25, 1.0, 10.0]
+Sampling:

@@ -1,0 +1,16 @@
+# MRN ionised/neutral PAHs over 0.0001 - 0.01 micron (the previous MRN
+# default); the PAH tables start at 3.548e-4 micron, so the range is clipped.
+Model:
+  grid_name: dust_extcurve_draine_li_pah_mrn
+  shape: powerlaw
+  materials: [pah_ionised, pah_neutral]
+Constants:
+  power: -3.5
+Axes:
+  - name: a_min
+    type: values
+    values: [0.0001]
+  - name: a_max
+    type: values
+    values: [0.01]
+Sampling:
