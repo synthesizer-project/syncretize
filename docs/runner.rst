@@ -127,7 +127,8 @@ A Cloudy model counts as done when Cloudy finished its calculation (its
 ``.out`` file ends with ``Cloudy ends: ...``) and it wrote ``.emergent_elin``
 (and ``.intrinsic_elin`` when the grid stores intrinsic lines, and ``.refl``
 for open geometries with spectra), each at least 100 bytes. Anything else
-crashed (a failed assertion, killed by a signal, no output) and has failed.
+crashed (a failed assertion, a crash on a signal such as a segfault, no
+output) and has failed.
 The workers and the assembly use this same check. Each run's record in
 ``models.json`` says how it went (``outcome``): ``clean``, ``warnings``
 (Cloudy finished with warnings, e.g. grains above their sublimation
@@ -137,9 +138,14 @@ final grid's ``quality`` dataset flags each point (see `Quality flags`_).
 A model that fails goes straight back in the queue, to run again in the same
 round, until it has failed ``1 + Run.cloudy.max_retries`` times; then it has
 failed. Cloudy is deterministic, so retries only help with failures outside
-it (``max_retries: 0`` saves the time otherwise). A model Cloudy couldn't
-even be started for (say, its directory is missing) fails the same way; a
-worker whose Cloudy build is missing stops before claiming any.
+it (``max_retries: 0`` saves the time otherwise). A model that couldn't be
+run at all (Cloudy couldn't be started, say its directory is missing, or it
+was killed from outside with ``SIGKILL``, e.g. out of memory) isn't a
+failure of its physics: it goes back in the queue without counting an
+attempt (``error`` in its record) and that worker loop stops. A worker whose
+Cloudy build is missing stops before claiming any. A round that runs no
+model at all (nothing done, failed or out of time) stalls the section rather
+than submit the same round again (see below).
 
 A worker stops claiming models ``Run.cloudy.margin`` before its time limit,
 or earlier once the time left is under 1.5 times its longest Cloudy run so
@@ -400,7 +406,8 @@ Each run and grid has a status (``syncretize.runner.status``): running,
 stalled, paused for a review or a longer ``max_walltime``, or done. One has
 *stalled* when the job it waits on has gone from Slurm without carrying on:
 it failed (e.g. Slurm refused to take its next job), or Slurm ended it before
-it ran (e.g. ``NODE_FAIL``). A job that never ran can't say so, so the status
+it ran (e.g. ``NODE_FAIL``), or its last round ran no models (e.g. Cloudy
+couldn't be run). A job that never ran can't say so, so the status
 comes from the state files and your jobs in Slurm. Its badge says why;
 resuming the run carries it on.
 

@@ -1079,6 +1079,8 @@ def _badge(state, counts=None, status=None):
     """
     # A section with no state yet waits for its run's start job to set it up
     stage = state.get("next", "start")
+    if status == "stalled" and stage == "stalled":
+        return "STALLED", STALLED_STYLE
     if status == "stalled":
         return f"STALLED AT {stage.upper()}", STALLED_STYLE
     label, style = STAGE_BADGES.get(stage, (stage.upper(), "bold reverse"))
@@ -1614,7 +1616,7 @@ def _rounds(state, records, counts):
         live["perturb"] = state.get("perturbing", False)
         live["walltime"] = submitted.get("walltime", _limit(state))
         live["workers"] = submitted.get("workers", "here")
-        for result in ("done", "failed", "stopped", "lost"):
+        for result in ("done", "failed", "stopped", "lost", "error"):
             live[result] = sum(r["result"] == result for r in records)
         live["given_up"] = sum(_given_up(r) for r in records)
         rounds.append(live)

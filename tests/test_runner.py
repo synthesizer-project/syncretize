@@ -321,8 +321,9 @@ FAKE_CLOUDY = f"""#!{sys.executable}
 # its input turns quantum heating off), "warn" (finish with a warning),
 # "nzone" (finish, stopped by the zone limit), "no_lines" (exit OK without
 # lines), "no_output" (stop before writing anything, as when killed early),
-# "sleep" (take 0.5 s) or "hang" (take a minute).
-import fnmatch, json, os, sys, time
+# "sleep" (take 0.5 s), "hang" (take a minute) or "killed" (SIGKILLed, as
+# when out of memory).
+import fnmatch, json, os, signal, sys, time
 j = sys.argv[2]
 model = os.path.basename(os.getcwd()) + "_" + j
 behaviours = json.loads(os.environ.get("FAKE_CLOUDY", "{{}}"))
@@ -336,6 +337,8 @@ if behaviour == "hang":
     time.sleep(60)
 if behaviour == "no_output":
     sys.exit(1)
+if behaviour == "killed":
+    os.kill(os.getpid(), signal.SIGKILL)
 if behaviour == "fail_once":
     behaviour = "ok" if os.path.exists(j + ".out") else "fail"
 if behaviour == "qheat":
@@ -1318,6 +1321,45 @@ def test_watch_failures_leave_out_perturbed_runs():
     assert _failures(snapshot) == {"1_1": "w", "3_1": "x"}
 
 
+def test_a_model_killed_from_outside_isnt_failed(tmp_path, monkeypatch):
+    """A SIGKILLed model is put back, unfailed, till only it is left.
+
+    Then its round runs nothing, so the section stalls rather than go round
+    for ever, and carries on once resumed.
+    """
+    section, queue = cloudy_run(
+        tmp_path, monkeypatch, {"1_3": "killed"}, max_retries=1
+    )
+    with pytest.raises(RuntimeError, match="ran no models"):
+        section.runner.run(local=True)
+    state = section._load_state()
+    assert state["next"] == "stalled"
+    assert "SIGKILL" in state["stalled"]
+    assert queue.names("todo") == ["1_3"]
+    assert not queue.names("failed")
+    from syncretize.runner.status import section_status
+
+    assert section_status(state, set()) == "stalled"
+
+    monkeypatch.setenv("FAKE_CLOUDY", "{}")
+    (grid,) = section.runner.resume(local=True)
+    assert Path(grid).is_file()
+    assert section._load_state()["next"] == "done"
+
+
+def test_a_worker_that_cant_run_cloudy_stalls(tmp_path, monkeypatch):
+    """With a cloudy.exe that can't run, nothing is failed: it stalls."""
+    section, queue = cloudy_run(tmp_path, monkeypatch, {})
+    # Its interpreter is missing, so it can't be started
+    (tmp_path / "cloudy" / "source" / "cloudy.exe").write_text("#!/no/such\n")
+    with pytest.raises(RuntimeError, match="ran no models"):
+        section.runner.run(local=True)
+    state = section._load_state()
+    assert "couldn't run it" in state["stalled"]
+    assert queue.names("todo") and not queue.names("done")
+    assert not queue.names("failed")
+
+
 def test_watch_shows_runs_at_their_grid_point():
     """Perturbed and remedied runs show their grid point's values."""
     from syncretize.runner.watch import _point
@@ -1357,12 +1399,13 @@ def test_worker_puts_back_a_claim_it_has_no_time_for(tmp_path):
 
 
 def test_worker_records_a_model_it_cannot_run(tmp_path):
-    """A model whose run raises fails rather than staying claimed.
+    """A model whose run raises is put back, and its worker loop stops.
 
-    The failure counts as an attempt.
+    It isn't the model's failure, so no attempt is counted, and the loop
+    doesn't go on to the next model (which would only raise too).
     """
     queue = Queue(str(tmp_path / "queue"))
-    queue.add(["0_0"])
+    queue.add(["0_0", "0_1"])
     records = work(
         queue.root,
         str(tmp_path / "inputs"),  # no 0/ to run it in
@@ -1374,9 +1417,10 @@ def test_worker_records_a_model_it_cannot_run(tmp_path):
         max_retries=0,
         record_file=str(tmp_path / "state" / "1_0.jsonl"),
     )
-    assert [r["result"] for r in records] == ["failed"]
+    assert [r["result"] for r in records] == ["error"]
     assert "couldn't run it" in records[0]["reason"]
-    assert queue.counts()["failed"] == 1 and queue.counts()["claimed"] == 0
+    assert records[0]["attempt"] is None and records[0]["requeued"]
+    assert queue.counts()["todo"] == 2 and queue.counts()["claimed"] == 0
 
 
 def test_queue_failure_counts_grow(tmp_path):

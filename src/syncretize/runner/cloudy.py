@@ -12,6 +12,7 @@ it runs; the finish stage gathers these into the run's models.json.
 import json
 import os
 import re
+import signal
 import subprocess
 import threading
 import time
@@ -54,7 +55,10 @@ def work(
     without counting an attempt: running out of time isn't a failure, the
     time limit is too short (see ``Section.finish``). A failed model goes
     straight back in the queue while it has retries left, so it can run
-    again in this round.
+    again in this round. A model that couldn't be run (Python raised, or
+    Cloudy was killed from outside, e.g. out of memory) isn't a failure of
+    its physics either: it is put back without counting an attempt, and
+    that loop stops, so a broken set-up doesn't churn through the queue.
 
     Args:
         queue_dir (str)
@@ -147,15 +151,14 @@ def work(
                         cloudy_dir, model, executable, extensions, stop_at
                     )
                 except Exception as error:
-                    # Recorded as a failure rather than ending this loop,
-                    # which would leave the model claimed (and taken as
-                    # lost, out of time, by the finish job)
-                    result, outcome = "failed", "crashed"
+                    # Not the model's failure: put back (not left claimed,
+                    # which the finish job would take as out of time)
+                    result, outcome = "error", None
                     reason = f"couldn't run it: {error!r}"
                 attempts, requeued = None, False
                 if result == "done":
                     queue.done(model, owner)
-                elif result == "stopped":
+                elif result in ("stopped", "error"):
                     queue.release(model, owner)
                     requeued = True
                 else:
@@ -179,6 +182,11 @@ def work(
                     records.append(record)
                     # The job log only: run.log gets the round's summary
                     log.debug(_describe(record))
+                if result == "error":
+                    log.warning(f"Stopping {owner}: {_describe(record)}")
+                    for left in models[n + 1 :]:
+                        queue.release(left, owner)
+                    return
 
     with ThreadPoolExecutor(slots) as pool:
         # result() raises any loop's error here
@@ -313,10 +321,11 @@ def run_model(cloudy_dir, model, executable, extensions, stop_at=None):
 
     Returns:
         (str, str, str)
-            "done", "failed" or "stopped" (still running at ``stop_at``);
-            how Cloudy's run went (see ``cloudy_outcome``: "crashed" when
-            failed, "clean", "warnings" or "unintended" when done, None when
-            stopped); and why (the crash, the unintended stop or the
+            "done", "failed", "stopped" (still running at ``stop_at``) or
+            "error" (killed from outside, e.g. out of memory); how Cloudy's
+            run went (see ``cloudy_outcome``: "crashed" when failed, "clean",
+            "warnings" or "unintended" when done, None when stopped or
+            killed); and why (the crash, the unintended stop or the
             warnings; None when clean).
     """
     directory, photoionisation_index = os.path.split(
@@ -346,7 +355,10 @@ def run_model(cloudy_dir, model, executable, extensions, stop_at=None):
     outcome, reason = cloudy_outcome(
         os.path.join(directory, photoionisation_index), extensions
     )
-    # Killed by a signal (e.g. out of memory), whatever it left behind
+    # Killed from outside (SIGKILL: e.g. out of memory): not its physics
+    if process.returncode == -signal.SIGKILL:
+        return "error", None, "killed by SIGKILL (e.g. out of memory)"
+    # Crashed on a signal of its own (e.g. a segfault), whatever it left
     if process.returncode < 0:
         outcome, reason = "crashed", f"killed by signal {-process.returncode}"
     return ("failed" if outcome == "crashed" else "done"), outcome, reason
@@ -357,7 +369,7 @@ def _describe(record):
 
     Args:
         record (dict)
-            The record, as written by ``run_worker``.
+            The record, as written by ``work``.
 
     Returns:
         str

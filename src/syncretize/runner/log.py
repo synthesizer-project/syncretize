@@ -167,8 +167,9 @@ def round_row(summary):
     """A round's row of a table of rounds (see ROUND_COLUMNS).
 
     Its runs that errored are those that failed, hit the time limit
-    (stopped) or were lost with their job; those not left failed were
-    retried, and those left failed ("given_up") have failed every attempt.
+    (stopped), were lost with their job or couldn't be run (error); those
+    not left failed were retried, and those left failed ("given_up") have
+    failed every attempt.
 
     Args:
         summary (dict)
@@ -178,7 +179,9 @@ def round_row(summary):
         list
             Its cells.
     """
-    errored = sum(summary.get(key, 0) for key in ("failed", "stopped", "lost"))
+    errored = sum(
+        summary.get(key, 0) for key in ("failed", "stopped", "lost", "error")
+    )
     given_up = summary.get("given_up", 0)
     round_ = summary["round"]
     return [

@@ -6,7 +6,8 @@ One status for the watcher, scripts topping runs up, and anyone asking:
     running   its next job is queued or running (or it runs here)
     stalled   its next job has gone without carrying on: it failed (e.g.
               sbatch refused its next job), or Slurm ended it before it ran
-              (e.g. NODE_FAIL); resume the run to carry on
+              (e.g. NODE_FAIL); or its last round ran no models (e.g. Cloudy
+              couldn't be run); resume the run to carry on
     walltime  its models ran out of time at max_walltime
     review    it paused for a look at its failures
     done      its grids are made
@@ -74,6 +75,8 @@ def section_status(state, live):
     stage = state.get("next")
     if stage is None:
         return "waiting"
+    if stage == "stalled":
+        return "stalled"
     if stage in ("done", "walltime", "review"):
         return stage
     # A run here (no job), or Slurm not asked, is taken to be running
@@ -118,6 +121,8 @@ def stall_reason(state):
             123 ended without running".
     """
     stage, job = state.get("next"), state.get("next_job")
+    if stage == "stalled":
+        return state.get("stalled", "its last round ran no models")
     for entry in state.get("jobs") or []:
         if str(entry.get("job")) == str(job):
             outcome = entry.get("outcome", "")

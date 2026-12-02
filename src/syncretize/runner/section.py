@@ -270,7 +270,7 @@ class Section(Stages):
             f"Worker {job} ran {len(records)} models in {took(start)} ("
             + ", ".join(
                 f"{results.count(x)} {x}"
-                for x in ("done", "failed", "stopped")
+                for x in ("done", "failed", "stopped", "error")
                 if results.count(x)
             )
             + f"); Cloudy ran for {duration(busy)} in all"
@@ -298,7 +298,8 @@ class Section(Stages):
             str
                 "work" when models are left for another round, whose time
                 limit is ``walltime`` in the state file, "walltime" when
-                some ran out of time at ``max_walltime``, or "assemble".
+                some ran out of time at ``max_walltime``, "stalled" when the
+                round ran no models, or "assemble".
         """
         state = self._load_state()
         longer = self._longer_walltime()
@@ -323,7 +324,7 @@ class Section(Stages):
         }
         if state.get("perturbing"):
             summary["perturb"] = True
-        for result in ("done", "failed", "stopped", "lost"):
+        for result in ("done", "failed", "stopped", "lost", "error"):
             summary[result] = sum(r["result"] == result for r in records)
         # The models this round ran that are left failed (not the change in
         # failed/, which falls when a larger max_retries requeues some)
@@ -337,6 +338,30 @@ class Section(Stages):
             rounds.append(summary)
         self._log_round(rounds, records)
         walltime = self._walltime()
+        # A round that ran nothing (its workers died before claiming, or
+        # couldn't run Cloudy) would only be the same again: stop
+        ran = sum(summary[r] for r in ("done", "failed", "stopped", "lost"))
+        if not ran and counts["todo"]:
+            errors = sorted({r["reason"] for r in records if r["reason"]})
+            why = (
+                f"round {round_} ran no models ("
+                + ("; ".join(errors) or "no worker claimed one")
+                + ")"
+            )
+            log.error(
+                f"{self.name}'s {why}, so it stops here: fix that and resume "
+                "the run"
+            )
+            self._save_state(
+                rounds=rounds,
+                models=counts,
+                round=round_ + 1,
+                walltime=slurm_time(walltime),
+                next="stalled",
+                stalled=why,
+            )
+            self._remove_records()
+            return "stalled"
         out_of_time = summary["stopped"] + summary["lost"]
         if out_of_time and longer is None:
             # Running them again at the same limit would only stop them
@@ -771,7 +796,8 @@ class Section(Stages):
 
         This is the finish job: another round when models are left, else
         the assembly job (or nothing, when models ran out of time at
-        ``max_walltime`` or the section paused for a review).
+        ``max_walltime``, the section paused for a review or the round ran
+        no models).
 
         Returns:
             str
@@ -786,7 +812,8 @@ class Section(Stages):
 
         Args:
             what (str)
-                "work", "assemble", or "walltime" or "review" (nothing).
+                "work", "assemble", or "walltime", "review" or "stalled"
+                (nothing).
 
         Returns:
             str
@@ -795,7 +822,7 @@ class Section(Stages):
         """
         if what == "work":
             return self.submit_round()
-        if what in ("walltime", "review"):
+        if what in ("walltime", "review", "stalled"):
             return None
         job = self._submit_next("assemble", self._resources("assemble"))
         log.info(f"Every model has run: submitted the assembly job {job}")
@@ -831,6 +858,15 @@ class Section(Stages):
                 "Resuming with a longer time limit "
                 f"({slurm_time(longer)}): submitted the round's workers, "
                 f"then the finish job {new}"
+            )
+            return new
+        # A round ran no models: run it again, once its cause is fixed
+        if stage == "stalled":
+            self._save_state(next="finish")
+            new = self.submit_round()
+            log.info(
+                f"Resuming {self.name}'s stalled round: submitted its "
+                f"workers, then the finish job {new}"
             )
             return new
         # Paused for a review: carry on with its failures, once
@@ -888,9 +924,22 @@ class Section(Stages):
                 if self._reviewed() == "work":
                     self.work("local")
                 continue
+            # Resumed after a round that ran nothing: run it again
+            if stage == "stalled":
+                self._save_state(next="finish")
+                self.runner.set_stage("work", self)
+                self.work("local")
+                self.runner.set_stage("finish", self)
+                continue
             if stage == "finish":
                 # Every local worker has stopped once work returns
-                if self.finish(lambda owner: False) == "work":
+                what = self.finish(lambda owner: False)
+                if what == "stalled":
+                    raise RuntimeError(
+                        f"{self.name} ran no models (see run.log); fix that "
+                        "and resume the run"
+                    )
+                if what == "work":
                     perturbing = self._load_state().get("perturbing")
                     self.runner.set_stage(
                         "perturb" if perturbing else "work", self
