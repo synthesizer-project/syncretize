@@ -87,7 +87,8 @@ alone (see ``syncretize.provenance``):
    The files are found by watching what the process opens for reading (an
    audit hook), so every model is covered without saying what it reads;
    code and YAML configs aren't counted, and files read by compiled code
-   (e.g. FSPS's own data, which ``Model`` names the version of) aren't seen.
+   (e.g. FSPS's own data) aren't seen: for FSPS, ``Model`` records
+   ``sps_home`` ($SPS_HOME) and ``sps_home_commit`` (its git commit) instead.
    Where each file came from is in the incident script, at the commit
    ``Software`` names.
 

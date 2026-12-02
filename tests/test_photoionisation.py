@@ -108,3 +108,15 @@ def test_ionising_sed_is_rebinned_for_cloudy():
     truth = trapezoid(lnu[ionising] / lam[ionising], lam[ionising])
     assert abs(photons(lam, lnu) / truth - 1) > 0.03
     assert abs(photons(new_lam, new_lnu) / truth - 1) < 0.01
+
+
+def test_rebinning_never_duplicates_a_wavelength():
+    """An input point exactly on a cell centre isn't kept beside it."""
+    from syncretize.photoionisation import rebin_ionising
+
+    mesh = np.geomspace(200.0, 800.0, 50)
+    # The input's points include the first and last cell centres exactly
+    lam = np.r_[np.linspace(150.0, 900.0, 300), mesh[0], mesh[-1]]
+    lam = np.unique(lam)
+    new_lam, _ = rebin_ionising(lam, np.ones_like(lam), mesh)
+    assert np.all(np.diff(new_lam) > 0)

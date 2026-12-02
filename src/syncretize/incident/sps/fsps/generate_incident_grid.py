@@ -17,6 +17,7 @@ from syncretize.incident.sps.fsps_utils import (
     check_fsps_model,
     check_fsps_version,
     fsps_libraries,
+    sps_home,
 )
 from syncretize.incident.sps.utils import get_model_filename
 from syncretize.parser import Parser, get_choice, load_params
@@ -84,6 +85,7 @@ def setup(config_file, input_dir=None):
         "alpha_enhancement": False,
         "pyfsps_version": str(fsps.__version__),
         "sps_version": str(config.model["sps_version"]),
+        **sps_home(),
     }
     print(model)
 

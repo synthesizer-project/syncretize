@@ -818,6 +818,17 @@ def check_watch(work_dir):
     asyncio.run(drive())
 
 
+def test_no_threshold_needs_no_ionising_luminosity(tmp_path):
+    """Without a threshold, a grid without Q has no points below it."""
+    from syncretize.cloudy.utils import below_ionising_threshold
+
+    grid = fake_incident_grid(tmp_path)
+    with h5py.File(grid, "a") as hf:
+        del hf["log10_specific_ionising_luminosity"]
+    below = below_ionising_threshold(grid, None)
+    assert below.shape == (2, 2) and not below.any()
+
+
 def test_points_below_the_ionising_threshold_arent_run(tmp_path, monkeypatch):
     """Points below the ionising threshold aren't run; light passes through."""
     # A threshold between the fake grid's lowest and highest log10 Q(HI)
@@ -1462,6 +1473,33 @@ def test_finish_keeps_lost_claims_and_counts_given_up(tmp_path, monkeypatch):
     section.finish(lambda owner: False)
     assert section._load_state()["rounds"][-1]["given_up"] == 0
     assert not os.listdir(section._path("state"))
+
+
+def test_claims_of_a_worker_out_of_memory_arent_out_of_time(
+    tmp_path, monkeypatch
+):
+    """A worker Slurm killed for its memory doesn't lengthen the time limit.
+
+    Its claims go back unfailed, as errors, not lost (out of time).
+    """
+    from syncretize.runner import slurm
+
+    section, queue = cloudy_run(tmp_path, monkeypatch, {})
+    section.setup(section.config.incident["grid"])
+    monkeypatch.setattr(
+        slurm,
+        "_task_states",
+        lambda array: {"7_1": "OUT_OF_MEMORY", "7_2": "TIMEOUT"},
+    )
+    queue.claim("7_1.0", n=2)
+    queue.claim("7_2.0")
+    walltime = section._walltime()
+    assert section.finish(lambda owner: False) == "work"
+    (summary,) = section._load_state()["rounds"]
+    assert summary["error"] == 2 and summary["lost"] == 1
+    assert not queue.names("failed")
+    # The one lost still grows the time limit
+    assert section._walltime() > walltime
 
 
 def test_walltime_is_at_most_max_walltime(tmp_path, monkeypatch):

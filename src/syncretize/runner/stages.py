@@ -30,8 +30,10 @@ JOB_KINDS = {
 #: The kind of the workers running perturbed models (see Section._perturb)
 PERTURB_KIND = "PerturbCloudy"
 
-#: Time limit of the finish jobs, which only tidy the queue and submit jobs
-FINISH_WALLTIME = "01:00:00"
+#: Time limit of the finish jobs, which only tidy the queue and submit jobs,
+#: but may wait out sacct (Section.SACCT_WAITS) and sbatch
+#: (slurm.SUBMIT_WAITS, for each of two jobs): up to about 85 minutes
+FINISH_WALLTIME = "02:00:00"
 
 
 #: libyaml's (safe) loader and dumper where PyYAML has them, ten times

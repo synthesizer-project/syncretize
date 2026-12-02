@@ -76,7 +76,7 @@ def setup(config_file, input_dir=None):
     )
 
     # check whether isotropic or not
-    if isinstance(parameters["cosine_inclinations"], float):
+    if np.isscalar(parameters["cosine_inclinations"]):
         cosine_inclination = parameters["cosine_inclinations"]
         axes_names.remove("cosine_inclinations")
         isotropic = True

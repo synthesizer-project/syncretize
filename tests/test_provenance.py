@@ -13,6 +13,12 @@ def test_source_data_are_the_files_read(tmp_path):
     config = tmp_path / "config.yaml"
     config.write_text("Model: {}\n")
     provenance.record_reads()
+    # Read before the reset: not this grid's source data
+    earlier = tmp_path / "earlier.dat"
+    earlier.write_text("0\n")
+    with open(earlier) as file:
+        file.read()
+    provenance.reset_reads()
     with open(data) as file:
         file.read()
     with open(config) as file:
@@ -30,6 +36,7 @@ def test_source_data_are_the_files_read(tmp_path):
     assert found[str(data.resolve())]["sha256"] == provenance.sha256(data)
     assert found[str(data.resolve())]["size"] == 6
     assert str(config.resolve()) not in found
+    assert str(earlier.resolve()) not in found
     assert str((tmp_path / "written.dat").resolve()) not in found
 
 

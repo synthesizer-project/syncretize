@@ -206,8 +206,11 @@ def below_ionising_threshold(incident_grid_file, threshold):
     import h5py
 
     with h5py.File(incident_grid_file, "r") as hf:
+        # Not every incident grid has Q (e.g. Yggdrasil's nebular ones):
+        # without a threshold it isn't needed
+        if threshold is None:
+            shape = [len(hf["axes"][axis]) for axis in hf.attrs["axes"]]
+            return np.zeros(shape, dtype=bool)
         log10_q = hf["log10_specific_ionising_luminosity/HI"][...]
-    if threshold is None:
-        return np.zeros(log10_q.shape, dtype=bool)
     # A point with no ionising photons at all is -inf (or NaN)
     return ~(log10_q >= float(threshold))

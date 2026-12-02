@@ -13,7 +13,7 @@ import time
 from syncretize.runner.log import log
 
 #: How long (s) to wait before each try at submitting a job: about 40
-#: minutes in all, inside a finish job's hour
+#: minutes in all (see stages.FINISH_WALLTIME)
 SUBMIT_WAITS = (0, 60, 120, 300, 600, 1200)
 
 #: Job states (sacct) in which a job may still be running
@@ -169,6 +169,32 @@ def job_running(job):
     return bool(_running_tasks(job))
 
 
+def out_of_memory(owners):
+    """The claims' owners whose array task Slurm killed for its memory.
+
+    Args:
+        owners (iterable of str)
+            Claims' owners, e.g. "12_3.0"; any not in an array job (e.g.
+            "local.0") is left out.
+
+    Returns:
+        set of str
+            Those whose task ended OUT_OF_MEMORY.
+    """
+    states = {}
+    out = set()
+    for owner in owners:
+        job = owner.rpartition(".")[0]
+        array = job.partition("_")[0]
+        if not array.isdigit():
+            continue
+        if array not in states:
+            states[array] = _task_states(array)
+        if states[array].get(job) == "OUT_OF_MEMORY":
+            out.add(owner)
+    return out
+
+
 def _running_tasks(array):
     """The tasks of an array job that may still be running.
 
@@ -181,18 +207,36 @@ def _running_tasks(array):
             The IDs (e.g. "12_3") of its tasks that sacct says are queued
             or running.
     """
+    return {
+        job
+        for job, state in _task_states(array).items()
+        if state in RUNNING_STATES
+    }
+
+
+def _task_states(array):
+    """The state of each task of an array job.
+
+    Args:
+        array (str)
+            The (array) job's ID.
+
+    Returns:
+        dict
+            Each task's state (e.g. {"12_3": "COMPLETED"}), as sacct gives it
+            without who cancelled it.
+    """
     result = subprocess.run(
         ["sacct", "-n", "-X", "-P", "-o", "JobID,State", "-j", array],
         capture_output=True,
         text=True,
         check=True,
     )
-    running = set()
+    states = {}
     for line in result.stdout.splitlines():
         if "|" not in line:
             continue
         job, state = line.split("|")[:2]
         # e.g. "CANCELLED by 123"
-        if state.split(" ")[0] in RUNNING_STATES:
-            running.add(job)
-    return running
+        states[job] = state.split(" ")[0]
+    return states

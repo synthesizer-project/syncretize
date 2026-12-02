@@ -152,7 +152,7 @@ def test_start_submits_workers_then_finish(tmp_path, monkeypatch, jobs):
         + " --section 1 --walltime 0-12:00:00"
     )
     assert "#SBATCH --dependency=afterany:1" in finish
-    assert "#SBATCH --time=0-01:00:00" in finish
+    assert "#SBATCH --time=0-02:00:00" in finish
     assert finish[-1].endswith(
         "finish " + str(tmp_path / "run.yaml") + " --section 1"
     )
@@ -316,3 +316,15 @@ def test_submit_asks_again_when_slurm_refuses(tmp_path, monkeypatch, jobs):
     refuse.write_text("3")
     with pytest.raises(RuntimeError, match="allocation failure"):
         slurm.submit(run, "run.yaml", "finish", "x", "01:00:00")
+
+
+def test_resume_here_refuses_while_workers_run(tmp_path, monkeypatch, jobs):
+    """Resuming here waits for the run's Slurm jobs to stop.
+
+    Running here would take a live worker's claims as lost and run them
+    again.
+    """
+    section, queue = submitted_round(tmp_path, monkeypatch, jobs)
+    monkeypatch.setenv("FAKE_SACCT", "1_0|RUNNING\n2|PENDING")
+    with pytest.raises(RuntimeError, match="1, 2 are still queued"):
+        section.runner.resume(local=True)

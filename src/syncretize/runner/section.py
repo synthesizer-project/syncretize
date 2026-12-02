@@ -1196,7 +1196,9 @@ class Section(Stages):
         """Record lost claims beside the workers' records, as they're found.
 
         Their claims are already back in the queue, so a finish job that
-        died before saving the round would otherwise forget them.
+        died before saving the round would otherwise forget them. Those
+        whose worker Slurm killed for its memory are recorded as errors,
+        not lost: a longer time limit wouldn't help them.
 
         Args:
             lost (dict)
@@ -1204,16 +1206,25 @@ class Section(Stages):
         """
         if not lost:
             return
+        # Killed for its memory isn't out of time: an error (see cloudy.work)
+        try:
+            out_of_memory = slurm.out_of_memory(lost)
+        except (OSError, subprocess.CalledProcessError) as error:
+            log.info(f"Couldn't ask sacct which ran out of memory: {error}")
+            out_of_memory = set()
         os.makedirs(self._path("state"), exist_ok=True)
         found = _now()
         with open(self._path("state", LOST_RECORDS), "a") as file:
             for owner, models in lost.items():
+                oom = owner in out_of_memory
                 for model in models:
                     record = {
                         "model": model,
                         "owner": owner,
-                        "result": "lost",
-                        "reason": "its job ended without stopping it",
+                        "result": "error" if oom else "lost",
+                        "reason": "its job ran out of memory"
+                        if oom
+                        else "its job ended without stopping it",
                         "found": found,
                     }
                     file.write(json.dumps(record) + "\n")

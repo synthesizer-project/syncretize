@@ -88,6 +88,15 @@ def record_reads():
         record_reads.started = True
 
 
+def reset_reads():
+    """Forget the files read so far, before reading a grid's source data.
+
+    For a process that reads other files first (e.g. the Runner), so they
+    aren't taken for the grid's source data.
+    """
+    _reads.clear()
+
+
 def source_files(exclude=()):
     """The source data files the process has read.
 

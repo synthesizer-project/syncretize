@@ -23,11 +23,13 @@ their own ways at once. The run keeps its state in ``<work_dir>``:
 import getpass
 import os
 import platform
+import shutil
 import socket
 import time
 
 import yaml
 
+from syncretize import provenance
 from syncretize.grid_io import write_run_config
 from syncretize.incident.builder import build_grid
 from syncretize.parser import YAMLLoader
@@ -151,6 +153,7 @@ class Runner(Stages):
             log.info(f"The run is already done: {state.get('grids')}")
             return None
         if local:
+            self._check_no_jobs()
             log.info(f"Resuming the run here, from its {stage} stage")
             return self._run_here()
         if stage == "start":
@@ -177,6 +180,38 @@ class Runner(Stages):
         # it could mark it
         self.section_done()
         return jobs
+
+    def _check_no_jobs(self):
+        """Refuse to carry on here while any of the run's jobs is in Slurm.
+
+        Running here takes every claim as its worker's stopped, so a live
+        Slurm worker's models would be run twice.
+
+        Raises:
+            RuntimeError
+                If a start, finish or assembly job, or a round's workers,
+                are still queued or running.
+        """
+        if shutil.which("sacct") is None:
+            return
+        jobs = [self._load_state().get("next_job")]
+        for section in self.sections:
+            state = section._load_state()
+            jobs.append(state.get("next_job"))
+            if state.get("rounds"):
+                jobs.append(state["rounds"][-1].get("array_job"))
+        live = [
+            job
+            for job in sorted(
+                {str(j) for j in jobs if str(j).isdigit()}, key=int
+            )
+            if slurm.job_running(job)
+        ]
+        if live:
+            raise RuntimeError(
+                f"The run's jobs {', '.join(live)} are still queued or "
+                "running: cancel them (scancel) or resume without --local"
+            )
 
     def recheck(self):
         """Sort every section's Cloudy outputs again (see Section.recheck).
@@ -215,6 +250,8 @@ class Runner(Stages):
         os.makedirs(run["grid_dir"], exist_ok=True)
         start = time.monotonic()
         log.info(f"Making the incident grid with {incident['model']}")
+        # Only what the model reads from here on is its source data
+        provenance.reset_reads()
         with quiet(self._details("start")):
             grid = build_grid(
                 module.setup(incident["config"], run["input_dir"]),

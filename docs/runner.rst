@@ -101,7 +101,8 @@ run is a chain of jobs, each submitting the next:
    Runs once every worker of the round has stopped, however they stopped. It
    puts failed and unfinished models back in the queue (see below) and
    submits the next round, or the assembly job when no models are left. Its
-   time limit is a fixed hour, as it only tidies the queue.
+   time limit is a fixed two hours: it only tidies the queue, but may have to
+   wait out a busy Slurm to submit the next jobs.
 ``assemble``
    Makes the section's final grid from its Cloudy outputs. The run is done
    once every section's is.

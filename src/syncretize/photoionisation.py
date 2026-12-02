@@ -1,6 +1,7 @@
 """A submodule containing photoinisation utilities."""
 
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -61,6 +62,12 @@ def edge_wavelength(ion):
 CLOUDY_MESH = Path(__file__).parent / "cloudy" / "cloudy_mesh.dat"
 
 
+@cache
+def _cloudy_mesh():
+    """CLOUDY_MESH, read once."""
+    return np.loadtxt(CLOUDY_MESH)
+
+
 def rebin_ionising(lam, lnu, mesh=None):
     """Rebin the ionising part of an SED onto cloudy's mesh.
 
@@ -91,7 +98,7 @@ def rebin_ionising(lam, lnu, mesh=None):
     """
     lam, lnu = np.asarray(lam, dtype=float), np.asarray(lnu, dtype=float)
     if mesh is None:
-        mesh = np.loadtxt(CLOUDY_MESH)
+        mesh = _cloudy_mesh()
     edges = sorted(edge_wavelength(ion) for ion in EDGE_IONS)
     bounds = [lam[0]] + [e for e in edges if lam[0] < e < lam[-1]]
     keep = np.ones(lam.size, dtype=bool)
@@ -109,7 +116,9 @@ def rebin_ionising(lam, lnu, mesh=None):
         if good.sum() < 2:
             continue
         cells, averaged = cells[good], averaged[good]
-        keep &= ~((lam > cells[0]) & (lam < cells[-1]))
+        # Inclusive, so no input point duplicates a cell centre (which
+        # cloudy refuses)
+        keep &= ~((lam >= cells[0]) & (lam <= cells[-1]))
         new_lam.append(cells)
         new_lnu.append(averaged)
     lam = np.concatenate([lam[keep], *new_lam])
