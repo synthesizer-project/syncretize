@@ -160,10 +160,6 @@ if __name__ == "__main__":
 
     """
 
-    # define indices. Where this is a single value implies this is fixed.
-    # TODO: this could be set by a separate parameter file, but this model
-    # is unlikely to be used much since it should be deprecated by UnifiedAGN.
-
     # Set up the command line arguments
     parser = Parser(description="Broken power-law AGN model creation.")
 

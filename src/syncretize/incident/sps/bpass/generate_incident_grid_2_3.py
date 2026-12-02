@@ -147,12 +147,6 @@ def read_single_alpha_grid(original_model_name, input_dir, ae="+00", bs="bin"):
     na = len(ages)
 
     # set up outputs
-
-    # the ionising photon production rate
-    log10_specific_ionising_lum = {}
-    for ion in ["HI", "HeII"]:
-        log10_specific_ionising_lum[ion] = np.zeros((na, nmetal))
-
     spectra = np.zeros((na, nmetal, len(wavelengths)))
 
     for imetal, metal in enumerate(metallicities):
@@ -229,10 +223,7 @@ def read_full_grid(original_model_name, input_dir, bs="bin"):
     # create alpha-enhancement grid
 
     # list of available alpha enhancements
-    alpha_enhancements = np.array([-0.2, 0.0, 0.2, 0.4, 0.6])
-
-    # look up dictionary for filename
-    ae_to_aek = {-0.2: "-02", 0.0: "+00", 0.2: "+02", 0.4: "+04", 0.6: "+06"}
+    alpha_enhancements = np.array(list(ALPHA_CODES))
 
     # first metallicity
     metalk = map_met_to_key[metallicities[0]]
@@ -253,17 +244,11 @@ def read_full_grid(original_model_name, input_dir, bs="bin"):
     nae = len(alpha_enhancements)
 
     # set up outputs
-
-    # the ionising photon production rate
-    log10_specific_ionising_lum = {}
-    log10_specific_ionising_lum["HI"] = np.zeros((na, nmetal, nae))
-    log10_specific_ionising_lum["HeII"] = np.zeros((na, nmetal, nae))
-
     spectra = np.zeros((na, nmetal, nae, len(wavelengths)))
 
     for imetal, metal in enumerate(metallicities):
         for iae, alpha_enhancement in enumerate(alpha_enhancements):
-            aek = ae_to_aek[alpha_enhancement]
+            aek = ALPHA_CODES[alpha_enhancement]
             metalk = map_met_to_key[metal]
 
             # --- get remaining and remnant fraction

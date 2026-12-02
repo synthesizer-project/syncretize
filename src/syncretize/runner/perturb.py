@@ -80,14 +80,11 @@ def _points(cloudy_dir):
 
     Returns:
         dict
-            The points in ``grid_points.json`` (no axes for a section set up
-            before it was written).
+            The points in ``grid_points.json`` (written as the section is
+            set up).
     """
-    try:
-        with open(os.path.join(cloudy_dir, "grid_points.json")) as file:
-            return json.load(file)["photoionisation"]
-    except FileNotFoundError:
-        return {"axes": [], "values": []}
+    with open(os.path.join(cloudy_dir, "grid_points.json")) as file:
+        return json.load(file)["photoionisation"]
 
 
 def _neighbours(points):

@@ -1,21 +1,12 @@
 import gzip
 import os
 import shutil
-import sys
 import tarfile
 from urllib.parse import parse_qs, quote, urlparse
 
 import numpy as np
 import requests
 from tqdm import tqdm
-
-# import function from incident_utils module
-# allow it to see anything two folders up so that grid_utils and
-# incident_utils can be accessed
-sys.path.append(os.path.join(os.path.dirname(__file__), "../.."))
-# import incident_utils
-
-# __tag__ = incident_utils.__tag__
 
 
 def get_model_filename(model, axis_name=None):

@@ -83,10 +83,10 @@ dependencies = [
   "spectres",
   "wget",
   "gdown",
-  "hoki",
   "fsps",
-  "gitpython",
+  "requests",
   "rich",
+  "tqdm",
   "textual"
 ]
 

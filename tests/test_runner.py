@@ -1629,6 +1629,10 @@ def test_perturb_queues_planned_sides_never_queued(tmp_path):
         }
     }
     (tmp_path / perturb.PLAN).write_text(json.dumps(plan))
+    # No Cloudy axes (the ionisation parameter is the model's own)
+    (tmp_path / "grid_points.json").write_text(
+        json.dumps({"photoionisation": {"axes": [], "values": [[]] * 2}})
+    )
     settings = {"step": 0.1, "log_step": 0.05, "max_steps": 3}
     runs = perturb.advance(str(tmp_path), [], {}, settings, None)
     assert runs == ["0_1p0-1", "0_1p0+1"]
