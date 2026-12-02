@@ -6,6 +6,9 @@ Model:
   shape: powerlaw
   materials: [silicate, graphite]
 Constants:
+  densities:
+    silicate: 3.5
+    graphite: 2.24
   power: -3.5
 Axes:
   - name: a_min

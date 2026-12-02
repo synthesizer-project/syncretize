@@ -22,11 +22,11 @@ Model:
 
 # Fixed parameters
 Constants:
-  # power: -3.5                   # powerlaw only (required): dn/da propto a^power on [a_min, a_max]. -3.5 is MRN.
-  n_a_int: 500                    # (Optional, default 500) Log-spaced grain-radius integration points per material.
-  densities:                      # (Optional) Material densities in g cm^-3. Defaults: silicate 3.5, graphite, pah_ionised and pah_neutral 2.24.
+  densities:                      # (Required) Density in g cm^-3 of every material in Model.materials, and no others. The released grids use silicate 3.5, graphite, pah_ionised and pah_neutral 2.24.
     silicate: 3.5
     graphite: 2.24
+  # power: -3.5                   # powerlaw only (required): dn/da propto a^power on [a_min, a_max]. -3.5 is MRN.
+  n_a_int: 500                    # (Optional, default 500) Log-spaced grain-radius integration points per material.
 
 # Grid axes: (a, sigma) for lognormal, (a_min, a_max) for powerlaw, in that
 # order. Radii are in micron and interpolated in log by synthesizer.

@@ -5,6 +5,9 @@ Model:
   shape: lognormal
   materials: [silicate, graphite]
 Constants:
+  densities:
+    silicate: 3.5
+    graphite: 2.24
 Axes:
   - name: a
     type: log-range

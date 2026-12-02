@@ -301,15 +301,17 @@ next to the grid, as ``<grid-dir>/<grid_name>_example.png``.
        of ``pah_ionised`` and ``pah_neutral``. The two families' optical
        tables cover different radii and wavelengths, so they need separate
        grids.
+   * - ``Constants.densities``
+     - Required: the density in g cm\ :sup:`-3` of every material in
+       ``Model.materials`` (and no others), e.g.
+       ``{silicate: 3.5, graphite: 2.24}``. The released grids use 3.5 for
+       silicate and 2.24 for the others.
    * - ``Constants.power``
      - ``powerlaw`` only, and required: dn/da ∝ a\ :sup:`power`. ``-3.5`` is
        MRN.
    * - ``Constants.n_a_int``
      - Optional (default 500): the number of log-spaced grain radii the size
        distribution is integrated over, per material.
-   * - ``Constants.densities``
-     - Optional: material densities in g cm\ :sup:`-3` (defaults: silicate
-       3.5, the others 2.24).
    * - Axes ``a``, ``sigma``
      - ``lognormal``: the mass-median radius (micron) and the width in ln a.
        The lognormal is defined in number, so its μ is

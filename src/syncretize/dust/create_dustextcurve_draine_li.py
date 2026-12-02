@@ -93,7 +93,7 @@ import requests
 from matplotlib.axes import Axes
 from numpy.typing import NDArray
 from scipy.interpolate import interp1d
-from scipy.special import erf
+from scipy.special import erf, erfc
 from synthesizer.emission_models.attenuation import Calzetti2000, GrainModels
 from unyt import Angstrom, cm, dimensionless, g, um
 
@@ -103,32 +103,28 @@ from syncretize.parser import Parser, load_params
 DRAINE_URL = "https://www.astro.princeton.edu/~draine/dust/diel"
 MODEL_URL = "https://www.astro.princeton.edu/~draine/dust/dust.diel.html"
 
-# Draine optical tables: table name, dataset-name label, default material
-# density (g cm^-3) and family. Densities can be overridden in the
-# parameter file. A grid holds materials of one family only.
+# Draine optical tables: table name, dataset-name label and family. A grid
+# holds materials of one family only. Material densities have no defaults:
+# the parameter file gives one for every material (Constants.densities).
 MATERIALS = {
     "silicate": {
         "table": "Sil_81",
         "label": "silicate",
-        "rho": 3.5,
         "family": "grains",
     },
     "graphite": {
         "table": "Gra_81",
         "label": "graphite",
-        "rho": 2.24,
         "family": "grains",
     },
     "pah_ionised": {
         "table": "PAHion_30",
         "label": "pahionised",
-        "rho": 2.24,
         "family": "pah",
     },
     "pah_neutral": {
         "table": "PAHneu_30",
         "label": "pahneutral",
-        "rho": 2.24,
         "family": "pah",
     },
 }
@@ -607,6 +603,11 @@ def lognormal_mass_fraction(
     The mass per ln(a) is a Gaussian in ln(a) of width sigma centred on the
     mass-median radius.
 
+    When [a_lo, a_hi] lies entirely in one tail, the fraction is computed
+    from that tail with erfc, so it stays accurate (down to ~1e-300)
+    instead of being lost in the difference of two erf values that both
+    round to +-1 (which happens below ~1e-16).
+
     Args:
         a_lo_micron, a_hi_micron (float)
             radius range (micron)
@@ -621,7 +622,12 @@ def lognormal_mass_fraction(
     ln_am = np.log(np.asarray(mass_median_micron, dtype=float))
     z_lo = (math.log(a_lo_micron) - ln_am) / (sig * math.sqrt(2))
     z_hi = (math.log(a_hi_micron) - ln_am) / (sig * math.sqrt(2))
-    return 0.5 * (erf(z_hi) - erf(z_lo))
+    upper_tail = 0.5 * (erfc(z_lo) - erfc(z_hi))  # range above the peak
+    lower_tail = 0.5 * (erfc(-z_hi) - erfc(-z_lo))  # range below the peak
+    straddles = 0.5 * (erf(z_hi) - erf(z_lo))
+    return np.where(
+        z_lo >= 0, upper_tail, np.where(z_hi <= 0, lower_tail, straddles)
+    )
 
 
 def parse_params(
@@ -640,8 +646,8 @@ def parse_params(
         model (dict)
             the Model section: shape and materials
         constants (dict)
-            the Constants section: power (powerlaw only), and optionally
-            n_a_int and densities
+            the Constants section: densities (one per material), power
+            (powerlaw only) and optionally n_a_int
         axes (dict)
             axis name -> values, as built from the Axes section
     Returns:
@@ -706,16 +712,30 @@ def parse_params(
     ):
         raise ValueError("Constants.n_a_int must be an integer >= 2")
 
-    densities = constants.get("densities") or {}
+    # Densities set the grain mass per grain, so every material needs one
+    densities = constants.get("densities")
+    example = "e.g. densities: {silicate: 3.5, graphite: 2.24}"
+    if densities is None:
+        raise ValueError(
+            "Constants.densities is required: give the density (g cm^-3) of "
+            f"every material in Model.materials, {example}"
+        )
     if not isinstance(densities, dict):
         raise ValueError(
-            "Constants.densities must map materials to densities (g cm^-3)"
+            "Constants.densities must map each material to its density "
+            f"(g cm^-3), {example}; got {densities!r}"
         )
     unknown = set(densities) - set(materials)
     if unknown:
         raise ValueError(
             f"Constants.densities has materials not in Model.materials: "
             f"{sorted(unknown)}"
+        )
+    missing = [m for m in materials if m not in densities]
+    if missing:
+        raise ValueError(
+            f"Constants.densities is missing the density (g cm^-3) of "
+            f"{missing}"
         )
     for material, rho in densities.items():
         if (
@@ -875,7 +895,7 @@ def compute_opacities(
     for material in cfg["materials"]:
         table = tables[material]
         radii = table["radii"]
-        rho = float(cfg["densities"].get(material, MATERIALS[material]["rho"]))
+        rho = cfg["densities"][material]
         dist = size_distribution(cfg, radii, n_a_int)
         a_grid = dist["a_grid"]
 

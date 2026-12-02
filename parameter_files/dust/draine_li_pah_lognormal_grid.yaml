@@ -6,6 +6,9 @@ Model:
   shape: lognormal
   materials: [pah_ionised, pah_neutral]
 Constants:
+  densities:
+    pah_ionised: 2.24
+    pah_neutral: 2.24
 Axes:
   - name: a
     type: log-range

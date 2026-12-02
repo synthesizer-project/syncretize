@@ -15,6 +15,14 @@ trapezoid = getattr(np, "trapezoid", None) or np.trapz
 
 PARAMETER_FILES = Path(__file__).parents[1] / "parameter_files" / "dust"
 
+# The densities (g cm^-3) of the released grids
+DENSITIES = {
+    "silicate": 3.5,
+    "graphite": 2.24,
+    "pah_ionised": 2.24,
+    "pah_neutral": 2.24,
+}
+
 GRAIN_RADII = np.geomspace(1e-3, 10.0, 20)
 PAH_RADII = np.geomspace(3.548e-4, 1e-2, 12)
 
@@ -40,11 +48,16 @@ def synthetic_tables(monkeypatch):
     monkeypatch.setattr(dl, "load_optical_table", _synthetic_table)
 
 
+def _densities(materials):
+    """The released grids' densities of the given materials."""
+    return {m: DENSITIES[m] for m in materials}
+
+
 def _lognormal(a, sigma, materials=("silicate", "graphite"), **constants):
     """Checked parameters of a lognormal grid (Model, Constants, Axes)."""
     return dl.parse_params(
         {"shape": "lognormal", "materials": list(materials)},
-        constants,
+        {"densities": _densities(materials), **constants},
         {"a": a, "sigma": sigma},
     )
 
@@ -53,7 +66,7 @@ def _powerlaw(a_min, a_max, materials=("silicate", "graphite"), **constants):
     """Checked parameters of a power-law grid (MRN unless power is given)."""
     return dl.parse_params(
         {"shape": "powerlaw", "materials": list(materials)},
-        {"power": -3.5, **constants},
+        {"power": -3.5, "densities": _densities(materials), **constants},
         {"a_min": a_min, "a_max": a_max},
     )
 
@@ -104,6 +117,32 @@ def test_lognormal_mass_fraction_matches_numerical_integral():
     expected = trapezoid(m * inside, a) / trapezoid(m, a)
     frac = dl.lognormal_mass_fraction(lo, hi, a_m, sigma)
     assert frac == pytest.approx(expected, rel=1e-4)
+
+
+@pytest.mark.parametrize(
+    "a_m, sigma, lo, hi",
+    [
+        # PAH table range far below the peak (the in-table mass is ~1.6e-20)
+        (0.1, 0.25, 3.548e-4, 1e-2),
+        # grain table range far above the peak
+        (1e-5, 0.25, 1e-3, 10.0),
+    ],
+)
+def test_lognormal_mass_fraction_in_far_tail(a_m, sigma, lo, hi):
+    # Both erf values round to +-1 here, so their difference would be 0.
+    # norm.cdf and norm.sf are accurate deep in their tails.
+    from scipy.stats import norm
+
+    z_lo, z_hi = (np.log([lo, hi]) - np.log(a_m)) / sigma
+    expected = (
+        norm.cdf(z_hi) - norm.cdf(z_lo)
+        if z_hi <= 0
+        else norm.sf(z_lo) - norm.sf(z_hi)
+    )
+    assert 0 < expected < 1e-16
+    frac = dl.lognormal_mass_fraction(lo, hi, a_m, sigma)
+    # abs=0: pytest.approx would otherwise accept 0 (abs tolerance 1e-12)
+    assert frac == pytest.approx(expected, rel=1e-6, abs=0)
 
 
 def test_load_config_reads_parameter_file(tmp_path):
@@ -262,6 +301,17 @@ def test_narrow_lognormal_uses_nearest_grid_radius(synthetic_tables):
         )
 
 
+def test_lognormal_far_tail_in_table_is_kept(synthetic_tables):
+    # About 1.6e-20 of this lognormal's mass is in the PAH table: tiny but
+    # not zero, so the cell is kept (and flagged by the mass fraction)
+    res = dl.compute_opacities(_lognormal([0.1], [0.25], ["pah_ionised"]))
+    mat = res["materials"]["pah_ionised"]
+    frac = mat["extra"]["untruncated_mass_fraction"][0]
+    assert 0 < frac[0, 0] < 1e-16
+    for ct in dl.CURVE_TYPES:
+        assert np.all(np.isfinite(mat["kappa"][ct][0, 0]))
+
+
 def test_lognormal_outside_table_is_nan(synthetic_tables):
     # a = 1000 micron with sigma = 0.1 has no mass in the 0.001 - 10 micron
     # table (to double precision), so it is empty rather than given the
@@ -354,10 +404,24 @@ def test_powerlaw_matches_direct_integral(synthetic_tables):
             "not in Model.materials",
         ),
         ({}, {"densities": {"silicate": -1}}, None, "positive number"),
+        ({}, {"densities": None}, None, "densities is required"),
+        # a value that isn't a mapping must not fall back to anything
+        ({}, {"densities": []}, None, "must map each material"),
+        ({}, {"densities": False}, None, "must map each material"),
+        ({}, {"densities": 0}, None, "must map each material"),
+        ({}, {"densities": ""}, None, "must map each material"),
+        (
+            {"materials": ["silicate", "graphite"]},
+            {"densities": {"silicate": 3.5}},
+            None,
+            "missing the density",
+        ),
     ],
 )
 def test_invalid_params_raise(model, constants, axes, message):
     model = {"shape": "lognormal", "materials": ["silicate"], **model}
+    known = [m for m in model["materials"] if m in DENSITIES]
+    constants = {"densities": _densities(known), **constants}
     if axes is None:
         axes = (
             {"a_min": [0.01], "a_max": [0.1]}
@@ -380,7 +444,7 @@ def test_write_grid_layout(synthetic_tables, tmp_path):
             "shape": "lognormal",
             "materials": "[pah_ionised, pah_neutral]",
         },
-        {},
+        {"densities": "{pah_ionised: 2.24, pah_neutral: 2.24}"},
         {
             "a": {"type": "log-range", "min": 0.001, "max": 0.01, "n": 3},
             "sigma": {"type": "linear-range", "min": 0.2, "max": 0.8, "n": 4},
