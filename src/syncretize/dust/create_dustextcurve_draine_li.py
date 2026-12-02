@@ -302,14 +302,15 @@ def parse_draine_file_lines(
             for line in f
         ]
 
-    for ii in range(NRAD):
-        if "PAH" in filename:
-            add = 1
-            usecols = (0, 1, 2, 3, 4)
-        else:
-            add = 0
-            usecols = (0, 1, 2, 3)
+    # The PAH tables (PAHion_30, PAHneu_30) have an extra Q_ext column:
+    # w, Q_ext, Q_abs, Q_sca, g rather than w, Q_abs, Q_sca, g. Decide from
+    # the file name only, so a directory named e.g. PAH_tables can't change
+    # how a silicate or graphite table is read.
+    is_pah = Path(filename).name.startswith("PAH")
+    add = 1 if is_pah else 0
+    usecols = (0, 1, 2, 3, 4) if is_pah else (0, 1, 2, 3)
 
+    for ii in range(NRAD):
         tmp = np.genfromtxt(
             cleaned_lines,
             skip_header=first_skip_hdr + ii * NWAV + ii * skip_ftr,
@@ -322,7 +323,7 @@ def parse_draine_file_lines(
             wav_grid = tmp[:, 0]  # micron
         Qabs[ii] = tmp[:, 1 + add]
         Qsca[ii] = tmp[:, 2 + add]
-        if "PAH" in filename:
+        if is_pah:
             Qext[ii] = tmp[:, 1]
         else:
             Qext[ii] = tmp[:, 1 + add] + tmp[:, 2 + add]

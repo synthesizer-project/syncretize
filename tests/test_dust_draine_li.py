@@ -181,6 +181,54 @@ def test_missing_table_needs_download(monkeypatch, tmp_path):
         dl.load_optical_table("silicate", str(tmp_path), download=True)
 
 
+def _write_draine_table(path, columns):
+    """
+    Write a small table in Draine's format: a header giving NRAD and NWAV,
+    then for each radius a blank line, a radius line, a column header and
+    one row per wavelength holding the given columns.
+    """
+    radii, wav = [1e-3, 1e-2], [1e2, 1.0, 1e-2]
+    lines = [
+        "Test table",
+        f"  {len(radii)} 1.000E-03 1.000E-02 = NRAD, a_1, a_NRAD",
+        f"  {len(wav)} 1.000E+02 1.000E-02 = NWAV, w_1, w_NWAV",
+    ]
+    for i, a in enumerate(radii):
+        lines += ["", f"{a:.3E} = radius(micron)", " ".join(map(str, columns))]
+        for j, w in enumerate(wav):
+            # each column holds a distinct value, so a misread shows up
+            values = [w] + [(k + 1) + 0.1 * j + 0.01 * i for k in columns[1:]]
+            lines.append(" ".join(f"{v:.3E}" for v in values))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n")
+
+
+@pytest.mark.parametrize(
+    "relpath, columns",
+    [
+        # a grain table under a directory whose name contains "PAH"
+        ("PAH_tables/draine_li/Sil_81.txt", ("w", 0, 1, 2)),
+        ("tables/draine_li/PAHion_30.txt", ("w", 3, 0, 1, 2)),
+    ],
+)
+def test_table_format_from_file_name(tmp_path, relpath, columns):
+    # Column labels: 0 = Q_abs, 1 = Q_sca, 2 = g, 3 = Q_ext (PAH tables only)
+    path = tmp_path / relpath
+    _write_draine_table(path, columns)
+    radii, wav, Qext, Qabs, Qsca, gcos = dl.parse_draine_file_lines(str(path))
+
+    # Values written as (label + 1) + 0.1 * wavelength index + 0.01 * radius
+    # index, with arrays of shape (wavelength, radius)
+    offset = 0.1 * np.arange(3)[:, None] + 0.01 * np.arange(2)[None, :]
+    np.testing.assert_allclose(Qabs, 1 + offset)
+    np.testing.assert_allclose(Qsca, 2 + offset)
+    np.testing.assert_allclose(gcos, 3 + offset)
+    expected_Qext = 4 + offset if 3 in columns else Qabs + Qsca
+    np.testing.assert_allclose(Qext, expected_Qext)
+    np.testing.assert_allclose(wav, [1e2, 1.0, 1e-2])
+    np.testing.assert_allclose(radii, [1e-3, 1e-2])
+
+
 def test_unit_mass_per_gram(synthetic_tables):
     res = dl.compute_opacities(_lognormal([0.01, 0.1], [0.5, 0.9]))
     mat = res["materials"]["silicate"]
