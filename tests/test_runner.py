@@ -772,7 +772,7 @@ def check_watch(work_dir):
             assert section.panel("rounds").row_count == 1
             assert len(section.panel("log").lines) > 10
             # The Slurm queue opens, Enter shows a job, and it closes
-            app.watcher._all_jobs = lambda: jobs
+            app.watcher._all_jobs = lambda every: jobs
             await pilot.press("s")
             await pilot.pause(0.5)
             assert app.watcher.show_squeue
@@ -1239,7 +1239,9 @@ def test_several_cloudy_sections_share_the_incident_grid(
 
     view = Watcher(str(tmp_path / "work")).read()
     assert [s["label"] for s in view["sections"]] == ["C1", "C2"]
-    assert not any("[C1 " in line for line in view["sections"][1]["log"])
+    log = view["sections"][1]["log_new"]
+    assert any("[C2 " in line for line in log)
+    assert not any("[C1 " in line for line in log)
 
     async def drive():
         """Switch between the sections and pick one on the all grids page."""
@@ -1368,17 +1370,17 @@ def test_status_tells_a_stalled_section():
 
 def test_watch_reads_state_again_only_once_changed(tmp_path):
     """A state file is parsed again only once it has been replaced."""
-    from syncretize.runner.watch import _read_yaml
+    from syncretize.runner.status import read_yaml
 
     path = tmp_path / "state.yaml"
     path.write_text("next: finish\n")
-    first = _read_yaml(str(path))
-    assert first == {"next": "finish"} and _read_yaml(str(path)) is first
+    first = read_yaml(str(path))
+    assert first == {"next": "finish"} and read_yaml(str(path)) is first
     # Saved as the Runner does, by replacing the file
     (tmp_path / "state.yaml.tmp").write_text("next: assemble\n")
     os.replace(tmp_path / "state.yaml.tmp", path)
-    assert _read_yaml(str(path)) == {"next": "assemble"}
-    assert _read_yaml(str(tmp_path / "missing.yaml")) == {}
+    assert read_yaml(str(path)) == {"next": "assemble"}
+    assert read_yaml(str(tmp_path / "missing.yaml")) == {}
 
 
 def test_watch_keeps_only_ended_jobs_from_sacct(monkeypatch):

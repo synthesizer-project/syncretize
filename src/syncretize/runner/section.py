@@ -1102,7 +1102,7 @@ class Section(Stages):
                     models.pop(f"{i}_{name}", None)
                     dropped += 1
         if finished or dropped:
-            perturb._save(cloudy_dir, plan)
+            perturb.save(cloudy_dir, plan)
             self._save_models(models)
             self._save_state(
                 failures={

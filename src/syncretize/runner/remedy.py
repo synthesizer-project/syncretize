@@ -24,6 +24,8 @@ import json
 import os
 import re
 
+from syncretize.runner.stages import _load, _save
+
 #: The file holding the remedies tried, in the Cloudy directory
 PLAN = "remedies.json"
 
@@ -43,20 +45,6 @@ def is_grid_point(model):
     return model.partition("_")[2].isdigit()
 
 
-def is_remedy(model):
-    """Whether a model is a remedied run, e.g. "3_12r1".
-
-    Args:
-        model (str)
-            The model.
-
-    Returns:
-        bool
-            True if it is a remedied run.
-    """
-    return re.fullmatch(r"\d+r\d+", model.partition("_")[2]) is not None
-
-
 def load(cloudy_dir):
     """The remedies tried (empty if none).
 
@@ -68,14 +56,10 @@ def load(cloudy_dir):
         dict
             Each model's runs tried (see this module's docstring).
     """
-    try:
-        with open(os.path.join(cloudy_dir, PLAN)) as file:
-            return json.load(file)
-    except FileNotFoundError:
-        return {}
+    return _load(os.path.join(cloudy_dir, PLAN), json.load)
 
 
-def _save(cloudy_dir, plan):
+def save(cloudy_dir, plan):
     """Write the remedies tried, replacing the old file in one step.
 
     Args:
@@ -84,10 +68,10 @@ def _save(cloudy_dir, plan):
         plan (dict)
             Each model's runs tried.
     """
-    path = os.path.join(cloudy_dir, PLAN)
-    with open(path + ".tmp", "w") as file:
-        json.dump(plan, file, indent=1)
-    os.replace(path + ".tmp", path)
+    _save(
+        os.path.join(cloudy_dir, PLAN),
+        lambda file: json.dump(plan, file, indent=1),
+    )
 
 
 def _run(model, run):
@@ -188,5 +172,5 @@ def advance(cloudy_dir, states, reasons, remedies, write_input):
         write_input(cloudy_dir, model, run["name"], run["changes"])
         plan[model] = runs + [run]
         queue.append(_run(model, run))
-    _save(cloudy_dir, plan)
+    save(cloudy_dir, plan)
     return queue

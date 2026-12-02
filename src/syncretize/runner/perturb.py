@@ -32,26 +32,14 @@ it isn't an axis, or an axis of one value) is perturbed by
 import json
 import math
 import os
-import re
 
 import yaml
 
+from syncretize.runner.remedy import is_grid_point
+from syncretize.runner.stages import _load, _save
+
 #: The file holding the perturbation plan, in the Cloudy directory
 PLAN = "perturb.json"
-
-
-def is_perturbed(model):
-    """Whether a model is a perturbed run (rather than a grid point).
-
-    Args:
-        model (str)
-            The model, e.g. "3_12" (a grid point) or "3_12p0-1" (perturbed).
-
-    Returns:
-        bool
-            True if it is a perturbed run.
-    """
-    return re.fullmatch(r"\d+p\d+[-+]\d+", model.partition("_")[2]) is not None
 
 
 def load(cloudy_dir):
@@ -65,14 +53,10 @@ def load(cloudy_dir):
         dict
             The plan (see this module's docstring).
     """
-    try:
-        with open(os.path.join(cloudy_dir, PLAN)) as file:
-            return json.load(file)
-    except FileNotFoundError:
-        return {}
+    return _load(os.path.join(cloudy_dir, PLAN), json.load)
 
 
-def _save(cloudy_dir, plan):
+def save(cloudy_dir, plan):
     """Write the perturbation plan, replacing the old one in one step.
 
     Args:
@@ -81,14 +65,14 @@ def _save(cloudy_dir, plan):
         plan (dict)
             The plan (see this module's docstring).
     """
-    path = os.path.join(cloudy_dir, PLAN)
-    with open(path + ".tmp", "w") as file:
-        json.dump(plan, file, indent=1)
-    os.replace(path + ".tmp", path)
+    _save(
+        os.path.join(cloudy_dir, PLAN),
+        lambda file: json.dump(plan, file, indent=1),
+    )
 
 
-def _neighbours(cloudy_dir):
-    """Each photoionisation point's neighbours on the grid of Cloudy axes.
+def _points(cloudy_dir):
+    """The photoionisation grid points ("axes" and each point's "values").
 
     Args:
         cloudy_dir (str)
@@ -96,14 +80,28 @@ def _neighbours(cloudy_dir):
 
     Returns:
         dict
-            Each photoionisation index's neighbours: the indices one grid
-            value away along one axis (empty with no Cloudy axes known).
+            The points in ``grid_points.json`` (no axes for a section set up
+            before it was written).
     """
     try:
         with open(os.path.join(cloudy_dir, "grid_points.json")) as file:
-            points = json.load(file)["photoionisation"]
+            return json.load(file)["photoionisation"]
     except FileNotFoundError:
-        return {}
+        return {"axes": [], "values": []}
+
+
+def _neighbours(points):
+    """Each photoionisation point's neighbours on the grid of Cloudy axes.
+
+    Args:
+        points (dict)
+            The photoionisation grid points (see ``_points``).
+
+    Returns:
+        dict
+            Each photoionisation index's neighbours: the indices one grid
+            value away along one axis (empty with no Cloudy axes known).
+    """
     values = points["values"]
     grids = [
         sorted({v[n] for v in values}) for n in range(len(points["axes"]))
@@ -121,7 +119,7 @@ def _neighbours(cloudy_dir):
     return neighbours
 
 
-def _axes(cloudy_dir, model):
+def _axes(cloudy_dir, model, points):
     """The parameters to perturb a model along, with their gaps.
 
     Args:
@@ -129,6 +127,8 @@ def _axes(cloudy_dir, model):
             The grid's Cloudy directory.
         model (str)
             The model, e.g. "3_12".
+        points (dict)
+            The photoionisation grid points (see ``_points``).
 
     Returns:
         dict
@@ -136,12 +136,6 @@ def _axes(cloudy_dir, model):
             when "log") and "gaps" (to the lower and upper neighbouring grid
             values, None at an edge or for a parameter that isn't an axis).
     """
-    try:
-        with open(os.path.join(cloudy_dir, "grid_points.json")) as file:
-            points = json.load(file)["photoionisation"]
-    except FileNotFoundError:
-        # Set up before grid_points.json was written: no Cloudy axes known
-        points = {"axes": [], "values": []}
     incident_index, photoionisation_index = model.split("_")
     j = int(photoionisation_index)
     axes = {}
@@ -253,7 +247,8 @@ def advance(cloudy_dir, failed, states, settings, write_input):
     """
     plan = load(cloudy_dir)
     queue = []
-    neighbours = _neighbours(cloudy_dir)
+    points = _points(cloudy_dir)
+    neighbours = _neighbours(points)
 
     def start(model, position, name, parameter, side, level):
         """Write a side's input, note it in the plan and queue it.
@@ -298,7 +293,7 @@ def advance(cloudy_dir, failed, states, settings, write_input):
     # surrounded before
     for model in sorted(failed):
         # Grid points only (not perturbed or remedied runs)
-        if not model.partition("_")[2].isdigit() or plan.get(model):
+        if not is_grid_point(model) or plan.get(model):
             continue
         # Surrounded by failures (none of them interpolated yet), there's
         # nothing it could be interpolated back from, so it's left failed
@@ -311,7 +306,7 @@ def advance(cloudy_dir, failed, states, settings, write_input):
         ):
             plan[model] = {}
             continue
-        plan[model] = _axes(cloudy_dir, model)
+        plan[model] = _axes(cloudy_dir, model, points)
         for position, (name, parameter) in enumerate(plan[model].items()):
             for side in ("minus", "plus"):
                 start(model, position, name, parameter, side, 1)
@@ -340,5 +335,5 @@ def advance(cloudy_dir, failed, states, settings, write_input):
                         run["level"] + 1,
                     )
 
-    _save(cloudy_dir, plan)
+    save(cloudy_dir, plan)
     return queue

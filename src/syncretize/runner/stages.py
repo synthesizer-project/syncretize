@@ -16,6 +16,7 @@ import h5py
 import yaml
 
 from syncretize.runner import slurm
+from syncretize.runner.cloudy import YAML_LOADER
 from syncretize.runner.config import seconds, slurm_time
 
 #: The kind of job running each stage, naming the jobs
@@ -36,10 +37,9 @@ PERTURB_KIND = "PerturbCloudy"
 FINISH_WALLTIME = "02:00:00"
 
 
-#: libyaml's (safe) loader and dumper where PyYAML has them, ten times
-#: faster than its own: a section's state file holds every model given up
+#: libyaml's (safe) dumper where PyYAML has it, ten times faster than its
+#: own (see YAML_LOADER): a section's state file holds every model given up
 #: on, and is loaded and saved many times by each finish job
-YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 YAML_DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 
 

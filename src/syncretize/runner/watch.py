@@ -72,7 +72,6 @@ from textual.widgets import (
 )
 
 from syncretize.runner.cloudy import (
-    YAML_LOADER,
     ionisation_parameter,
     iteration,
     model_path,
@@ -85,6 +84,7 @@ from syncretize.runner.slurm import RUNNING_STATES
 from syncretize.runner.status import (
     STATUSES,
     live_jobs,
+    read_yaml,
     run_status,
     section_status,
     stall_reason,
@@ -201,7 +201,7 @@ def find_runs(directory):
             work_dir = find_work_dir(os.path.join(root, "run.yaml"))
         except (KeyError, TypeError, yaml.YAMLError):
             continue  # not a Runner config
-        status, state, sections = run_status(work_dir, live, _read_yaml)
+        status, state, sections = run_status(work_dir, live)
         if not state:
             found["waiting"].append(work_dir)
             continue
@@ -221,18 +221,14 @@ class Watcher:
             view is open).
     """
 
-    def __init__(self, work_dir, log_tail=False):
+    def __init__(self, work_dir):
         """Watch a run.
 
         Args:
             work_dir (str)
                 The run's work directory.
-            log_tail (bool)
-                Whether each read holds run.log's last lines ("log", for
-                ``summary``); the app reads only the new ones.
         """
         self.work_dir = work_dir
-        self.log_tail = log_tail
         self.show_squeue = False
         self._sections = {}  # each Cloudy section's reader, by its label
         # self._jobs is only known once squeue has answered (_squeue_ok)
@@ -240,7 +236,7 @@ class Watcher:
         self._ended = {}  # job ID: how its tasks ended, from sacct
         self._sacct_at = {}  # job ID: when sacct was last asked about it
         self._log_offset = None  # how much of run.log has been read
-        self._squeue, self._squeue_at = None, 0.0
+        self._squeue, self._squeue_at = None, -math.inf
         self._brief, self._briefed_at = None, -math.inf
 
     def read(self):
@@ -253,7 +249,7 @@ class Watcher:
                 without Cloudy one of the run itself), "squeue" (your Slurm
                 queue, when asked for) and "now".
         """
-        run = _read_yaml(os.path.join(self.work_dir, "state.yaml"))
+        run = read_yaml(os.path.join(self.work_dir, "state.yaml"))
         readers = self._readers(run)
         states = {reader.label: reader.state() for reader in readers}
 
@@ -266,8 +262,7 @@ class Watcher:
         # The run's jobs in Slurm, to tell a stalled section (None until
         # squeue has answered: no answer isn't no jobs)
         live = set(slurm) if self._squeue_ok else None
-        squeue = self._all_jobs() if self.show_squeue else None
-        log = self._log_tail() if self.log_tail else []
+        squeue = self._all_jobs(SQUEUE_EVERY) if self.show_squeue else None
         log_new = self._log_new()
         now = datetime.now(timezone.utc)
 
@@ -285,7 +280,6 @@ class Watcher:
                 },
                 "ended": self._ended,
                 "squeue": squeue,
-                "log": [line for line in log if _about_line(line, label)],
                 "log_new": [
                     line for line in log_new if _about_line(line, label)
                 ],
@@ -316,7 +310,7 @@ class Watcher:
         """
         if time.monotonic() - self._briefed_at < QUEUE_EVERY:
             return self._brief
-        run = _read_yaml(self._path("state.yaml"))
+        run = read_yaml(os.path.join(self.work_dir, "state.yaml"))
         sections = []
         for reader in self._readers(run):
             state = reader.state() if reader.label else run
@@ -355,37 +349,6 @@ class Watcher:
             _SectionReader(self.work_dir, None)
         ]
 
-    def _path(self, *names):
-        """A path in the run's work directory.
-
-        Args:
-            *names
-                The path's parts below the work directory.
-
-        Returns:
-            str
-                The joined path.
-        """
-        return os.path.join(self.work_dir, *names)
-
-    def _log_tail(self, size=65536):
-        """run.log's last lines (by default, those in its last 64 KB).
-
-        Args:
-            size (int)
-                How much of its end to read (bytes).
-
-        Returns:
-            list of str
-                Its last lines, less the first (which may be cut short); empty
-                if there is no run.log yet.
-        """
-        try:
-            data = read_tail(self._path("run.log"), size)
-        except FileNotFoundError:
-            return []
-        return data.decode(errors="replace").splitlines()[1:]
-
     def _log_new(self, first=65536):
         """run.log's lines since the last read (at first, its last 64 KB).
 
@@ -401,7 +364,7 @@ class Watcher:
         """
         partial = False
         try:
-            with open(self._path("run.log"), "rb") as file:
+            with open(os.path.join(self.work_dir, "run.log"), "rb") as file:
                 file.seek(0, os.SEEK_END)
                 end = file.tell()
                 if self._log_offset is None or self._log_offset > end:
@@ -417,22 +380,30 @@ class Watcher:
         lines = data[:done].decode(errors="replace").splitlines()
         return lines[1:] if partial else lines
 
-    def _all_jobs(self):
+    def _all_jobs(self, every):
         """All your jobs in squeue (SQUEUE_COLUMNS), or None without it.
+
+        One squeue call serves both the run's jobs and the Slurm queue view.
+
+        Args:
+            every (float)
+                How old the last answer may be before squeue is asked again
+                (s).
 
         Returns:
             list of list of str
-                Each job's SQUEUE_COLUMNS, asked again only every SQUEUE_EVERY
-                seconds (the last answer is kept if squeue fails); None if
-                there is no squeue.
+                Each job's SQUEUE_COLUMNS (the last answer is kept if squeue
+                fails); None if there is no squeue or it hasn't answered yet.
         """
         if shutil.which("squeue") is None:
             return None
-        if time.monotonic() - self._squeue_at < SQUEUE_EVERY:
+        if time.monotonic() - self._squeue_at < every:
             return self._squeue
         result = _ask(
             ["squeue", "-u", getpass.getuser(), "-h", "-o", SQUEUE_FORMAT]
         )
+        # squeue failing (slurmctld busy) prints nothing, which isn't the
+        # same as no jobs: keep the last answer rather than end them all
         if result is None or result.returncode != 0:
             return self._squeue
         self._squeue_at = time.monotonic()
@@ -461,21 +432,16 @@ class Watcher:
                 are running and pending.
         """
         name = run.get("name")
-        if name is None or shutil.which("squeue") is None:
+        if name is None:
             return {}
         if time.monotonic() - self._asked < SLURM_EVERY:
             return self._jobs
         self._asked = time.monotonic()
-        result = _ask(
-            ["squeue", "-u", getpass.getuser(), "-h", "-o", "%i|%j|%T|%M"]
-        )
-        # squeue failing (slurmctld busy) prints nothing, which isn't the
-        # same as no jobs: keep the last answer rather than end them all
-        if result is None or result.returncode != 0:
+        squeue = self._all_jobs(SLURM_EVERY)
+        if squeue is None:
             return self._jobs
         live = {}
-        for line in result.stdout.splitlines():
-            job, job_name, status, elapsed = (line.split("|") + [""] * 4)[:4]
+        for job, _, job_name, status, elapsed, *_ in squeue:
             if f"-{name}-" not in f"-{job_name}-":
                 continue
             base = job.split("_")[0]
@@ -545,7 +511,7 @@ class _SectionReader:
             dict
                 Its state.yaml (empty if there is none yet).
         """
-        return _read_yaml(self._path("state.yaml"))
+        return read_yaml(os.path.join(self.directory, "state.yaml"))
 
     def read(self, state, shared):
         """A snapshot of the section, for the view.
@@ -556,14 +522,15 @@ class _SectionReader:
             shared (dict)
                 What it shares with the run: "run" (the run's state),
                 "jobs" (the start job and the section's own), "slurm" (its
-                live jobs), "ended", "squeue", "log" and "log_new" (the
-                run.log lines about it or the whole run), "now" and
+                live jobs), "ended", "squeue", "log_new" (the run.log lines
+                about it or the whole run since the last read; at first,
+                those in its last 64 KB), "now" and
                 "work_dir" (the run's).
 
         Returns:
             dict
                 The shared values and the section's "label", "state",
-                "counts", "records", "grid_points" (see ``_grid_points``),
+                "counts", "records", "point_counts" (see ``_point_counts``),
                 "rate" (see ``_rate``), "attempts", "finished", "running",
                 "names", "points", "cloudy_dir" and "directory" (its
                 own).
@@ -575,7 +542,7 @@ class _SectionReader:
             "state": state,
             "counts": counts,
             "records": records,
-            "grid_points": _grid_points(self._names, state),
+            "point_counts": _point_counts(self._names, state),
             "rate": _rate(records),
             "attempts": self._attempts(),
             "finished": self._finished,
@@ -585,19 +552,6 @@ class _SectionReader:
             "cloudy_dir": state.get("cloudy_dir"),
             "directory": self.directory,
         }
-
-    def _path(self, *names):
-        """A path in the section's directory.
-
-        Args:
-            *names
-                The path's parts below the section's directory.
-
-        Returns:
-            str
-                The joined path.
-        """
-        return os.path.join(self.directory, *names)
 
     def _queue_counts(self):
         """How many models are in each queue state (and which models).
@@ -618,7 +572,9 @@ class _SectionReader:
         counts = {}
         for state in STATES:
             try:
-                names = os.listdir(self._path("queue", state))
+                names = os.listdir(
+                    os.path.join(self.directory, "queue", state)
+                )
             except FileNotFoundError:
                 names = []
             self._names[state] = [name.partition("@")[0] for name in names]
@@ -665,7 +621,7 @@ class _SectionReader:
                 ionisation parameter (None if unknown or an axis) and its
                 iteration (see ``iteration``; None if not read).
         """
-        directory = self._path("queue", "claimed")
+        directory = os.path.join(self.directory, "queue", "claimed")
         busy = len(self._running_cache) > BIG_QUEUE // 10
         if busy and time.monotonic() - self._running_at < QUEUE_EVERY:
             return self._running_cache
@@ -724,7 +680,7 @@ class _SectionReader:
             list of dict
                 Every record in the section's state/*.jsonl files.
         """
-        directory = self._path("state")
+        directory = os.path.join(self.directory, "state")
         try:
             names = [n for n in os.listdir(directory) if n.endswith(".jsonl")]
         except FileNotFoundError:
@@ -761,12 +717,14 @@ class _SectionReader:
                 before the first finish job writes models.json.
         """
         try:
-            mtime = os.path.getmtime(self._path("models.json"))
+            mtime = os.path.getmtime(
+                os.path.join(self.directory, "models.json")
+            )
         except FileNotFoundError:
             return {}
         if mtime != self._models_mtime:
             try:
-                with open(self._path("models.json")) as file:
+                with open(os.path.join(self.directory, "models.json")) as file:
                     models = json.load(file)
             except (OSError, json.JSONDecodeError):
                 return self._models
@@ -786,39 +744,6 @@ class _SectionReader:
             ]
             self._models_mtime = mtime
         return self._models
-
-
-#: Each YAML file read: its (inode, mtime, size) and contents
-_YAML_READ = {}
-
-
-def _read_yaml(path):
-    """A YAML file's contents (empty if it is missing or half written).
-
-    State files are read every refresh but change only when a job saves
-    them, so one is parsed again only once it has changed. A save replaces
-    the file, so its inode changes even within the mtime's resolution.
-
-    Args:
-        path (str)
-            The file.
-
-    Returns:
-        dict
-            Its contents (shared between reads, so not to be changed).
-    """
-    try:
-        stat = os.stat(path)
-        key = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
-        cached = _YAML_READ.get(path)
-        if cached is not None and cached[0] == key:
-            return cached[1]
-        with open(path) as file:
-            contents = yaml.load(file, Loader=YAML_LOADER) or {}
-    except (FileNotFoundError, yaml.YAMLError):
-        return {}
-    _YAML_READ[path] = (key, contents)
-    return contents
 
 
 #: A Cloudy section's label, e.g. C2
@@ -960,7 +885,7 @@ def _duration(seconds):
     return f"{seconds / 3600:.1f}h"
 
 
-def _grid_points(names, state):
+def _point_counts(names, state):
     """How many grid points are in each queue state, and interpolated.
 
     Runs perturbed around failed models aren't points of the grid, and the
@@ -1217,7 +1142,7 @@ def _progress(snapshots, width):
     done = failed = total = interpolated = left_to_run = 0
     rate = 0.0
     for snapshot in snapshots:
-        points, filled, _ = snapshot["grid_points"]
+        points, filled, _ = snapshot["point_counts"]
         done += points["done"]
         failed += points["failed"]
         interpolated += filled
@@ -1471,7 +1396,7 @@ def _queue_table(snapshot):
             A row for each state (and the interpolated points, if any): its
             count, percentage and a bar, then the perturbed runs if any.
     """
-    points, interpolated, perturbed = snapshot["grid_points"]
+    points, interpolated, perturbed = snapshot["point_counts"]
     total = max(sum(points.values()) + interpolated, 1)
     table = Table.grid(padding=(0, 1), expand=True)
     table.add_column(no_wrap=True)
@@ -3791,7 +3716,7 @@ def _section_summary(snapshot, log_lines):
     for _, cells in rows[:10]:
         running.add_row(*cells)
     log = Text("\n").join(
-        _log_text(line) for line in snapshot["log"][-log_lines:]
+        _log_text(line) for line in snapshot["log_new"][-log_lines:]
     )
     name = _grid_title(snapshot) if snapshot["label"] else "run"
     return [
@@ -3830,6 +3755,6 @@ def watch(path=None, interval=2.0, once=False):
             [work_dir] if directory is None else find_runs(directory)["active"]
         )
         for run in runs:
-            Console().print(summary(Watcher(run, log_tail=True).read()))
+            Console().print(summary(Watcher(run).read()))
         return
     WatchApp(work_dir, interval, directory=directory).run()

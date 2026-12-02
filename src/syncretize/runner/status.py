@@ -25,6 +25,8 @@ from datetime import datetime, timezone
 
 import yaml
 
+from syncretize.runner.cloudy import YAML_LOADER
+
 #: A job submitted this recently (s) counts as running even when the jobs
 #: listed in Slurm don't hold it (they may have been listed just before)
 GRACE = 300
@@ -133,8 +135,16 @@ def stall_reason(state):
     return f"{stage} job {job} ended without running"
 
 
+#: Each YAML file read: its (inode, mtime, size) and contents
+_YAML_READ = {}
+
+
 def read_yaml(path):
-    """A YAML file (empty if it's missing or being rewritten).
+    """A YAML file's contents (empty if it is missing or half written).
+
+    State files are read every refresh but change only when a job saves
+    them, so one is parsed again only once it has changed. A save replaces
+    the file, so its inode changes even within the mtime's resolution.
 
     Args:
         path (str)
@@ -142,17 +152,23 @@ def read_yaml(path):
 
     Returns:
         dict
-            What it holds.
+            Its contents (shared between reads, so not to be changed).
     """
-    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     try:
+        stat = os.stat(path)
+        key = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        cached = _YAML_READ.get(path)
+        if cached is not None and cached[0] == key:
+            return cached[1]
         with open(path) as file:
-            return yaml.load(file, Loader=loader) or {}
+            contents = yaml.load(file, Loader=YAML_LOADER) or {}
     except (OSError, yaml.YAMLError):
         return {}
+    _YAML_READ[path] = (key, contents)
+    return contents
 
 
-def run_status(work_dir, live, read=read_yaml):
+def run_status(work_dir, live):
     """A run's status, and its sections'.
 
     Args:
@@ -160,18 +176,16 @@ def run_status(work_dir, live, read=read_yaml):
             The run's work directory.
         live (set of str)
             Your jobs in Slurm (see ``live_jobs``), or None.
-        read (callable)
-            Reads a state file (path to dict), e.g. one keeping what it read.
 
     Returns:
         (str, dict, dict)
             The run's status, its state, and each section's state and
             status by its directory's name: {name: (state, status)}.
     """
-    run = read(os.path.join(work_dir, "state.yaml"))
+    run = read_yaml(os.path.join(work_dir, "state.yaml"))
     sections = {}
     for name in (run.get("sections") or {}).values():
-        state = read(os.path.join(work_dir, name, "state.yaml"))
+        state = read_yaml(os.path.join(work_dir, name, "state.yaml"))
         sections[name] = (state, section_status(state, live))
     if run.get("next") in (None, "start", "done") or not sections:
         return section_status(run, live), run, sections
