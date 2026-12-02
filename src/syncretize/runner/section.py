@@ -314,28 +314,9 @@ class Section(Stages):
         # Lost models that failed (and any a larger max_retries now allows)
         self.queue.requeue_failed(self.config.run["cloudy"]["max_retries"])
         records = self._gather_records()
-
         round_ = state.get("round", 1)
         counts = self.queue.counts()
-        summary = {
-            "round": round_,
-            "walltime": slurm_time(self._walltime()),
-            "finished": _now(),
-        }
-        if state.get("perturbing"):
-            summary["perturb"] = True
-        for result in ("done", "failed", "stopped", "lost", "error"):
-            summary[result] = sum(r["result"] == result for r in records)
-        # The models this round ran that are left failed (not the change in
-        # failed/, which falls when a larger max_retries requeues some)
-        failed = set(self.queue.names("failed"))
-        summary["given_up"] = len({r["model"] for r in records} & failed)
-        summary["queue"] = counts
-        rounds = state.get("rounds", [])
-        if rounds and rounds[-1]["round"] == round_:
-            rounds[-1].update(summary)
-        else:
-            rounds.append(summary)
+        rounds, summary = self._add_round(state, records)
         self._log_round(rounds, records)
         walltime = self._walltime()
         # A round that ran nothing (its workers died before claiming, or
@@ -386,6 +367,40 @@ class Section(Stages):
         what = self._carry_on(rounds, round_, walltime)
         self._remove_records()
         return what
+
+    def _add_round(self, state, records):
+        """Add a round's totals, from its records, to the rounds so far.
+
+        Args:
+            state (dict)
+                The state file.
+            records (list of dict)
+                The round's records (see ``_gather_records``).
+
+        Returns:
+            (list of dict, dict)
+                Every round so far (not yet saved), and this round's totals.
+        """
+        summary = {
+            "round": state.get("round", 1),
+            "walltime": slurm_time(self._walltime()),
+            "finished": _now(),
+        }
+        if state.get("perturbing"):
+            summary["perturb"] = True
+        for result in ("done", "failed", "stopped", "lost", "error"):
+            summary[result] = sum(r["result"] == result for r in records)
+        # The models this round ran that are left failed (not the change in
+        # failed/, which falls when a larger max_retries requeues some)
+        failed = set(self.queue.names("failed"))
+        summary["given_up"] = len({r["model"] for r in records} & failed)
+        summary["queue"] = self.queue.counts()
+        rounds = state.get("rounds", [])
+        if rounds and rounds[-1]["round"] == summary["round"]:
+            rounds[-1].update(summary)
+        else:
+            rounds.append(summary)
+        return rounds, summary
 
     def _carry_on(self, rounds, round_, walltime):
         """After a round (or a recheck or review): what the section does next.
@@ -1028,7 +1043,13 @@ class Section(Stages):
                     f"{self.name} has models claimed by running workers; "
                     "recheck once its jobs have stopped"
                 )
-        if self._gather_records():
+        # A stopped round's records: its totals join the rounds, and it is
+        # carried on from below however the recheck goes (resuming it would
+        # finish a round with no records left)
+        records = self._gather_records()
+        if records:
+            rounds, _ = self._add_round(self._load_state(), records)
+            self._save_state(rounds=rounds)
             self._remove_records()
             state = self._load_state()
         from syncretize.cloudy.create_synthesizer_grid import cloudy_outcome
@@ -1117,7 +1138,7 @@ class Section(Stages):
                 else ""
             )
         )
-        if not (finished or dropped or queued):
+        if not (finished or dropped or queued or records):
             return None
         return self._carry_on(
             state.get("rounds", []), state.get("round", 1), self._walltime()

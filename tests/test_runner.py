@@ -818,6 +818,38 @@ def check_watch(work_dir):
     asyncio.run(drive())
 
 
+def test_a_grid_can_be_left_unnormalised(tmp_path, monkeypatch):
+    """Without norm_by_q the runs are stored as Cloudy made them."""
+    from syncretize.cloudy.create_synthesizer_grid import (
+        create_synthesizer_grid,
+    )
+
+    section, _ = cloudy_run(tmp_path, monkeypatch, {})
+    (grid,) = section.runner.run(local=True)
+    state = section._load_state()
+    incident = section.runner._load_state()["incident_grid"]
+    (tmp_path / "raw").mkdir()
+    raw = create_synthesizer_grid(
+        grid_dir=str(tmp_path / "raw"),
+        cloudy_dir=os.path.dirname(state["cloudy_dir"]),
+        incident_grid_name=os.path.basename(incident),
+        cloudy_param_file="c23.01-sps-grid_limited",
+        include_spectra=True,
+        incident_grid_dir=os.path.dirname(incident),
+        norm_by_q=False,
+    )
+    with h5py.File(grid) as normed, h5py.File(raw) as unnormed:
+        a = normed["spectra/incident"][...]
+        b = unnormed["spectra/incident"][...]
+        lines_a = normed["lines/luminosity"][...]
+        lines_b = unnormed["lines/luminosity"][...]
+    # The fake Cloudy writes the same spectrum for every run, so unnormalised
+    # every point is the same, while normalised they follow Q
+    assert np.allclose(b, b[(0,) * (b.ndim - 1)])
+    assert not np.allclose(a, a[(0,) * (a.ndim - 1)])
+    assert not np.allclose(lines_a, lines_b)
+
+
 def test_no_threshold_needs_no_ionising_luminosity(tmp_path):
     """Without a threshold, a grid without Q has no points below it."""
     from syncretize.cloudy.utils import below_ionising_threshold
@@ -919,6 +951,24 @@ def test_failed_models_are_interpolated_from_perturbed_runs(
     ]
     assert failures.sum() == 2
     assert luminosity[1][interpolated[1] == 1].all()
+
+    # A lines-only grid of the same runs flags the same points
+    from syncretize.cloudy.create_synthesizer_grid import (
+        create_synthesizer_grid,
+    )
+
+    incident = section.runner._load_state()["incident_grid"]
+    (tmp_path / "lines").mkdir()
+    lines_only = create_synthesizer_grid(
+        grid_dir=str(tmp_path / "lines"),
+        cloudy_dir=str(cloudy_dir.parent),
+        incident_grid_name=os.path.basename(incident),
+        cloudy_param_file="c23.01-sps-grid_limited",
+        incident_grid_dir=os.path.dirname(incident),
+    )
+    with h5py.File(lines_only) as hdf:
+        assert (hdf["interpolated"][()].reshape(4, 48) == interpolated).all()
+        assert (hdf["failures"][()].reshape(4, 48) == failures).all()
 
     run_log = (tmp_path / "work" / "run.log").read_text()
     assert "Perturbing 3 failed models" in run_log
@@ -1050,6 +1100,28 @@ def test_recheck_finishes_runs_cloudy_finished(tmp_path, monkeypatch):
     # Nothing to change: a done section stays done
     section._save_state(next="done")
     assert section.recheck() is None
+
+
+def test_recheck_keeps_a_stopped_rounds_totals(tmp_path, monkeypatch):
+    """A recheck of a stopped round adds its totals and carries it on.
+
+    Resuming it as it was would finish a round whose records are gone.
+    """
+    section, queue = cloudy_run(tmp_path, monkeypatch, {})
+    section.setup(section.config.incident["grid"])
+    section._save_state(next="finish", round=1)
+    (model,) = queue.claim("8_1.0")
+    queue.done(model, "8_1.0")
+    record = {"model": model, "result": "done", "reason": None, "seconds": 1}
+    os.makedirs(section._path("state"), exist_ok=True)
+    Path(section._path("state", "8_1.jsonl")).write_text(
+        json.dumps({**record, "attempt": None, "requeued": False}) + "\n"
+    )
+    assert section.recheck() == "work"
+    state = section._load_state()
+    (summary,) = state["rounds"]
+    assert summary["round"] == 1 and summary["done"] == 1
+    assert state["round"] == 2
 
 
 def test_recheck_remedies_crashes_older_rules_misread(tmp_path, monkeypatch):

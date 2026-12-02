@@ -8,6 +8,7 @@ Example usage:
 
 """
 
+import argparse
 import json
 import os
 import re
@@ -903,8 +904,7 @@ def add_spectra(
             with no nebular emission (needs incident_grid_file).
         interpolations (dict)
             Failed models to fill from runs perturbed around them (see
-            _interpolations); they are marked in the "interpolated" dataset
-            rather than "failures".
+            _interpolations).
         remedies (dict)
             Crashed models made from a run with a remedy instead (see
             _remedies).
@@ -956,10 +956,6 @@ def add_spectra(
     # used by lines
     spectra["normalisation"] = np.ones(new_shape)
 
-    # Array for recording cloudy failures, and the failures interpolated
-    # from runs perturbed around them
-    failures = np.zeros(new_shape)
-    interpolated = np.zeros(new_shape)
     interpolations = interpolations or {}
     remedies = remedies or {}
 
@@ -1050,7 +1046,6 @@ def add_spectra(
                                 * normalisation
                                 / len(interpolations[model])
                             )
-                interpolated[indices] = 1
 
             # A model that failed every attempt and couldn't be
             # interpolated is likely somewhere the physics doesn't hold, so
@@ -1058,9 +1053,6 @@ def add_spectra(
             elif failed:
                 for spec_name in spec_names:
                     spectra[spec_name][indices] = np.nan
-
-                # Record failures in array
-                failures[indices] = 1
 
             else:
                 # Read the continuum file containing the spectra and
@@ -1124,24 +1116,6 @@ def add_spectra(
         wavelength=lam * Angstrom,
     )
 
-    # Need to write the dataset containing the failures
-    new_grid.write_dataset(
-        "failures",
-        failures * dimensionless,
-        "1 where every Cloudy attempt failed and the model couldn't be "
-        "interpolated; its spectra and lines are NaN",
-        False,
-        verbose=False,
-    )
-    new_grid.write_dataset(
-        "interpolated",
-        interpolated * dimensionless,
-        "1 where the model failed and was interpolated between runs "
-        "perturbed either side of it",
-        False,
-        verbose=False,
-    )
-
     return lam, spectra
 
 
@@ -1161,6 +1135,7 @@ def add_lines(
     geometry=None,
     interpolations=None,
     remedies=None,
+    norm_by_q=True,
 ):
     """
     Open cloudy lines and add them to the HDF5 grid
@@ -1201,6 +1176,10 @@ def add_lines(
         remedies (dict)
             Crashed models made from a run with a remedy instead (see
             _remedies).
+        norm_by_q (bool)
+            Whether the spectra were normalised to the grid point's specific
+            ionising luminosity (see add_spectra); runs interpolated
+            between are too.
     """
     interpolations = interpolations or {}
     remedies = remedies or {}
@@ -1300,9 +1279,6 @@ def add_lines(
         for continuum_quantity in continuum_quantities:
             lines[continuum_quantity] = np.empty((*new_shape, nlines))
 
-    # Array for recording cloudy failures
-    failures = np.zeros(new_shape)
-
     # Points below the ionising threshold, filled once the line wavelengths
     # are known
     quiet_points = []
@@ -1345,7 +1321,7 @@ def add_lines(
                         "log10_specific_ionising_luminosity/HI",
                         indices=indices,
                     )
-                    if calculate_continuum
+                    if calculate_continuum and norm_by_q
                     else None
                 )
                 extensions = ["emergent_elin"]
@@ -1396,9 +1372,6 @@ def add_lines(
                 if calculate_continuum:
                     for continuum_quantity in continuum_quantities:
                         lines[continuum_quantity][indices] = np.nan
-
-                # Record failures in array
-                failures[indices] = 1
 
             else:
                 # Read line quantities
@@ -1513,35 +1486,6 @@ def add_lines(
         lines,
     )
 
-    # Need to write the dataset containing the failures
-    # This is repeated if spectra were made.
-    if spectra is not None:
-        print("Dataset of failed models already written out!")
-    else:
-        new_grid.write_dataset(
-            "failures",
-            failures * dimensionless,
-            "1 where every Cloudy attempt failed and the model couldn't be "
-            "interpolated; its spectra and lines are NaN",
-            False,
-            verbose=False,
-        )
-        interpolated = np.zeros(new_shape)
-        for model in interpolations:
-            i, j = (int(index) for index in model.split("_"))
-            interpolated[
-                tuple(incident_index_list[i])
-                + tuple(photoionisation_index_list[j])
-            ] = 1
-        new_grid.write_dataset(
-            "interpolated",
-            interpolated * dimensionless,
-            "1 where the model failed and was interpolated between runs "
-            "perturbed either side of it",
-            False,
-            verbose=False,
-        )
-
 
 def create_synthesizer_grid(
     grid_dir,
@@ -1555,12 +1499,14 @@ def create_synthesizer_grid(
     cloudy_executable_path=None,
     incident_grid_dir=None,
     verbose=False,
+    norm_by_q=True,
 ):
     """
     Make a synthesizer grid from the cloudy outputs of an incident grid.
 
-    Failed models are recorded in the grid's failures dataset, with zeros in
-    their spectra and lines.
+    Failed models are recorded in the grid's failures dataset; their spectra
+    and lines are interpolated from runs perturbed around them, made from a
+    remedied run, or NaN (see the quality dataset).
 
     Args:
         grid_dir (str):
@@ -1587,6 +1533,9 @@ def create_synthesizer_grid(
             The directory holding the incident grid, if not grid_dir.
         verbose (bool):
             Print more.
+        norm_by_q (bool):
+            Normalise each run to the grid point's specific ionising
+            luminosity (see add_spectra). Only spectra grids are normalised.
 
     Returns:
         str:
@@ -1772,7 +1721,7 @@ def create_synthesizer_grid(
             photoionisation_index_list,
             new_shape,
             spec_names=SPEC_NAMES,
-            norm_by_q=True,
+            norm_by_q=norm_by_q,
             incident_grid_file=incident_grid.grid_filename,
             extensions_to_check=extensions_to_check,
             geometry=geometry,
@@ -1803,6 +1752,7 @@ def create_synthesizer_grid(
         geometry=geometry,
         interpolations=interpolations,
         remedies=remedies,
+        norm_by_q=norm_by_q,
     )
     print("Added lines")
 
@@ -1811,25 +1761,42 @@ def create_synthesizer_grid(
     changes = sorted(
         {json.dumps(c, sort_keys=True) for _, c in remedies.values()}
     )
+    quality = _quality(
+        cloudy_dir,
+        new_grid_name,
+        incident_index_list,
+        photoionisation_index_list,
+        new_shape,
+        extensions_to_check,
+        below_threshold,
+        interpolations,
+        remedies,
+    )
     new_grid.write_dataset(
         "quality",
-        _quality(
-            cloudy_dir,
-            new_grid_name,
-            incident_index_list,
-            photoionisation_index_list,
-            new_shape,
-            extensions_to_check,
-            below_threshold,
-            interpolations,
-            remedies,
-        )
-        * dimensionless,
+        quality * dimensionless,
         QUALITY_DESCRIPTION,
         False,
         verbose=False,
         bits=json.dumps(QUALITY),
         remedies=json.dumps([json.loads(c) for c in changes]),
+    )
+    # The failed and interpolated points on their own, from their bits
+    new_grid.write_dataset(
+        "failures",
+        (quality & QUALITY["failed"] > 0).astype(float) * dimensionless,
+        "1 where every Cloudy attempt failed and the model couldn't be "
+        "interpolated; its spectra and lines are NaN",
+        False,
+        verbose=False,
+    )
+    new_grid.write_dataset(
+        "interpolated",
+        (quality & QUALITY["interpolated"] > 0).astype(float) * dimensionless,
+        "1 where the model failed and was interpolated between runs "
+        "perturbed either side of it",
+        False,
+        verbose=False,
     )
 
     # Mark the points below the ionising threshold, over every
@@ -1896,11 +1863,10 @@ if __name__ == "__main__":
     # Should we normalise by the specific ionising luminosity?
     parser.add_argument(
         "--norm-by-Q",
-        "-Q",
+        action=argparse.BooleanOptionalAction,
         default=True,
-        required=False,
-        help="Should the grid be normalised by the specific "
-        "ionising luminosity? (default is True)",
+        help="Normalise the grid by the specific ionising luminosity "
+        "(default; --no-norm-by-Q to leave it unnormalised)",
     )
 
     # Parse arguments
@@ -1917,4 +1883,5 @@ if __name__ == "__main__":
         machine=args.machine,
         cloudy_executable_path=args.cloudy_executable_path,
         verbose=args.verbose,
+        norm_by_q=args.norm_by_Q,
     )

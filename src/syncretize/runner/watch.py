@@ -235,7 +235,8 @@ class Watcher:
         self.log_tail = log_tail
         self.show_squeue = False
         self._sections = {}  # each Cloudy section's reader, by its label
-        self._jobs, self._asked = {}, 0.0
+        # self._jobs is only known once squeue has answered (_squeue_ok)
+        self._jobs, self._asked, self._squeue_ok = {}, 0.0, False
         self._ended = {}  # job ID: how its tasks ended, from sacct
         self._sacct_at = {}  # job ID: when sacct was last asked about it
         self._log_offset = None  # how much of run.log has been read
@@ -262,8 +263,9 @@ class Watcher:
             if label is not None:
                 jobs += state.get("jobs", [])
         slurm = self._slurm(run, jobs)
-        # The run's jobs in Slurm, to tell a stalled section (None without)
-        live = set(slurm) if shutil.which("squeue") else None
+        # The run's jobs in Slurm, to tell a stalled section (None until
+        # squeue has answered: no answer isn't no jobs)
+        live = set(slurm) if self._squeue_ok else None
         squeue = self._all_jobs() if self.show_squeue else None
         log = self._log_tail() if self.log_tail else []
         log_new = self._log_new()
@@ -486,7 +488,7 @@ class Watcher:
                 entry["elapsed"] = elapsed
             else:
                 entry["pending"] += tasks
-        self._jobs = live
+        self._jobs, self._squeue_ok = live, True
 
         # A job sacct hasn't heard of yet is asked about again, but not
         # every time

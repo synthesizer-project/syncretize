@@ -328,3 +328,27 @@ def test_resume_here_refuses_while_workers_run(tmp_path, monkeypatch, jobs):
     monkeypatch.setenv("FAKE_SACCT", "1_0|RUNNING\n2|PENDING")
     with pytest.raises(RuntimeError, match="1, 2 are still queued"):
         section.runner.resume(local=True)
+
+
+def test_watch_doesnt_stall_runs_when_squeue_fails(
+    tmp_path, monkeypatch, jobs
+):
+    """No answer from squeue isn't no jobs: nothing shows as stalled."""
+    from syncretize.runner.watch import Watcher
+
+    section, _ = submitted_round(tmp_path, monkeypatch, jobs)
+    # As run() saves them: the run's name (in its jobs' names) and sections
+    section.runner._save_state(name="test", sections={"C1": section.name})
+    squeue = tmp_path / "bin" / "squeue"
+    squeue.write_text("#!/bin/sh\nexit 1\n")
+    squeue.chmod(0o755)
+    # Submitted long enough ago to count as stalled if not in Slurm
+    monkeypatch.setattr("syncretize.runner.status.GRACE", -1)
+    view = Watcher(str(tmp_path / "work")).read()
+    assert [s["status"] for s in view["sections"]] == ["running"]
+
+    # Once squeue answers without the run's jobs, they have stalled
+    squeue.write_text("#!/bin/sh\nexit 0\n")
+    watcher = Watcher(str(tmp_path / "work"))
+    view = watcher.read()
+    assert [s["status"] for s in view["sections"]] == ["stalled"]
