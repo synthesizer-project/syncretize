@@ -32,16 +32,22 @@ import time
 import h5py
 import numpy as np
 
-from syncretize.cloudy.create_cloudy_input_grid import create_cloudy_inputs
+from syncretize.cloudy.create_cloudy_input_grid import (
+    create_cloudy_inputs,
+    write_perturbed_input,
+)
 from syncretize.cloudy.create_synthesizer_grid import (
     QUALITY,
+    _interpolations,
+    cloudy_outcome,
     create_synthesizer_grid,
     required_extensions,
 )
 from syncretize.cloudy.utils import get_cloudy_params, resolve_param_file
 from syncretize.grid_io import write_cloudy_build, write_run_config
 from syncretize.runner import perturb, remedy, slurm
-from syncretize.runner.cloudy import work
+from syncretize.runner.cloudy import model_path
+from syncretize.runner.cloudy import work as run_models
 from syncretize.runner.config import (
     STOP_BEFORE,
     seconds,
@@ -251,7 +257,7 @@ class Section(Stages):
                 f"{_clock(deadline)} and stopping Cloudy runs at "
                 f"{_clock(stop_at)} (UTC)"
             )
-        records = work(
+        records = run_models(
             self.queue.root,
             self._load_state()["cloudy_dir"],
             self.cloudy["executable"],
@@ -487,10 +493,6 @@ class Section(Stages):
             if states.get(model) == "failed"
             and (entry["attempts"] or entry.get("recheck"))
         }
-        from syncretize.cloudy.create_cloudy_input_grid import (
-            write_perturbed_input,
-        )
-
         runs = remedy.advance(
             cloudy_dir,
             states,
@@ -618,10 +620,6 @@ class Section(Stages):
         if self.cloudy["perturb"] is None:
             return []
 
-        from syncretize.cloudy.create_cloudy_input_grid import (
-            write_perturbed_input,
-        )
-
         states = self.queue.states()
         failed = [
             model for model, state in states.items() if state == "failed"
@@ -709,8 +707,6 @@ class Section(Stages):
         write_cloudy_build(grid, build=cloudy["executable"])
 
         # The failed models interpolated from perturbed runs haven't failed
-        from syncretize.cloudy.create_synthesizer_grid import _interpolations
-
         interpolated = sorted(
             _interpolations(
                 os.path.dirname(state["cloudy_dir"]),
@@ -1052,9 +1048,6 @@ class Section(Stages):
             self._save_state(rounds=rounds)
             self._remove_records()
             state = self._load_state()
-        from syncretize.cloudy.create_synthesizer_grid import cloudy_outcome
-        from syncretize.runner.cloudy import model_path
-
         cloudy_dir = state["cloudy_dir"]
         extensions = self._required_extensions()
         models = self._load_models()
@@ -1111,33 +1104,21 @@ class Section(Stages):
                     if states.get(model) == "failed"
                 }
             )
-        log.info(
-            f"Rechecked {self.name}: "
-            + (
-                ", ".join(
-                    f"{n} failed {'run' if n == 1 else 'runs'} {how}"
-                    for how, n in (
-                        ("finished cleanly", finished.get("clean", 0)),
-                        (
-                            "finished with warnings",
-                            finished.get("warnings", 0),
-                        ),
-                        (
-                            "stopped for an unintended reason",
-                            finished.get("unintended", 0),
-                        ),
-                    )
-                    if n
-                )
-                or "every failed run crashed"
-            )
-            + (
-                f"; dropped {_count(dropped, 'queued run')} they no longer "
-                "need"
-                if dropped
-                else ""
-            )
+        hows = {
+            "clean": "finished cleanly",
+            "warnings": "finished with warnings",
+            "unintended": "stopped for an unintended reason",
+        }
+        message = ", ".join(
+            f"{_count(finished[outcome], 'failed run')} {how}"
+            for outcome, how in hows.items()
+            if finished.get(outcome)
         )
+        message = message or "every failed run crashed"
+        if dropped:
+            runs = _count(dropped, "queued run")
+            message += f"; dropped {runs} they no longer need"
+        log.info(f"Rechecked {self.name}: {message}")
         if not (finished or dropped or queued or records):
             return None
         return self._carry_on(
