@@ -952,7 +952,8 @@ def test_failed_models_are_interpolated_from_perturbed_runs(
     assert failures.sum() == 2
     assert luminosity[1][interpolated[1] == 1].all()
 
-    # A lines-only grid of the same runs flags the same points
+    # A lines-only grid of the same runs flags the same points, and is
+    # normalised the same way (from each run's continuum)
     from syncretize.cloudy.create_synthesizer_grid import (
         create_synthesizer_grid,
     )
@@ -969,6 +970,11 @@ def test_failed_models_are_interpolated_from_perturbed_runs(
     with h5py.File(lines_only) as hdf:
         assert (hdf["interpolated"][()].reshape(4, 48) == interpolated).all()
         assert (hdf["failures"][()].reshape(4, 48) == failures).all()
+        np.testing.assert_allclose(
+            hdf["lines/luminosity"][()].reshape(4, 48, -1),
+            luminosity,
+            rtol=1e-6,
+        )
 
     run_log = (tmp_path / "work" / "run.log").read_text()
     assert "Perturbing 3 failed models" in run_log

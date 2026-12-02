@@ -1177,9 +1177,9 @@ def add_lines(
             Crashed models made from a run with a remedy instead (see
             _remedies).
         norm_by_q (bool)
-            Whether the spectra were normalised to the grid point's specific
-            ionising luminosity (see add_spectra); runs interpolated
-            between are too.
+            Normalise the lines to the grid point's specific ionising
+            luminosity (see add_spectra). Without spectra each run is
+            normalised from its own continuum, so needs its .cont file.
     """
     interpolations = interpolations or {}
     remedies = remedies or {}
@@ -1217,6 +1217,17 @@ def add_lines(
 
     # ... and use to select the correct module.
     cloudy = _cloudy_module(cloudy_version)
+
+    # Without spectra, normalise each run from its own continuum (.cont)
+    if norm_by_q and not calculate_continuum:
+        lam = cloudy.read_wavelength(
+            _first_run(
+                cloudy_dir,
+                new_grid_name,
+                incident_index_list,
+                len(photoionisation_index_list),
+            )
+        )
 
     # Open the first linelist and use it to populate the keys
     with open(f"{cloudy_dir}/{new_grid_name}/0/linelist.dat") as file:
@@ -1312,18 +1323,20 @@ def add_lines(
             if failed and model in remedies:
                 infile, failed = remedies[model][0], None
 
+            # The grid point's specific ionising luminosity, which the runs
+            # are normalised to
+            log10_q = (
+                new_grid.read_dataset(
+                    "log10_specific_ionising_luminosity/HI", indices=indices
+                )
+                if norm_by_q
+                else None
+            )
+
             if failed and model in interpolations:
                 # Interpolate between the runs perturbed either side of it,
                 # each normalised to the grid point (they ran at slightly
                 # different ionising luminosities)
-                log10_q = (
-                    new_grid.read_dataset(
-                        "log10_specific_ionising_luminosity/HI",
-                        indices=indices,
-                    )
-                    if calculate_continuum and norm_by_q
-                    else None
-                )
                 extensions = ["emergent_elin"]
                 if include_intrinsic:
                     extensions.append("intrinsic_elin")
@@ -1335,7 +1348,7 @@ def add_lines(
                             _normalised_run(
                                 cloudy, path, geometry, lam, log10_q
                             )[1]
-                            if calculate_continuum
+                            if norm_by_q
                             else 1.0
                         )
                         for extension in extensions:
@@ -1395,11 +1408,14 @@ def add_lines(
                     # Record list of IDs
                     lines["id"] = ids
 
-                # If spectra have been calculated extract the normalisation ..
+                # The spectra's normalisation if there are spectra, else
+                # the run's own
                 if calculate_continuum:
                     normalisation = spectra["normalisation"][indices]
-
-                # Otherwise set the normalisation to unity
+                elif norm_by_q:
+                    normalisation = _normalised_run(
+                        cloudy, infile, geometry, lam, log10_q
+                    )[1]
                 else:
                     normalisation = 1.0
 
@@ -1535,7 +1551,7 @@ def create_synthesizer_grid(
             Print more.
         norm_by_q (bool):
             Normalise each run to the grid point's specific ionising
-            luminosity (see add_spectra). Only spectra grids are normalised.
+            luminosity (see add_spectra).
 
     Returns:
         str:
