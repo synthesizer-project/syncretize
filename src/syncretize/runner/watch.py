@@ -79,7 +79,6 @@ from syncretize.runner.cloudy import (
     read_tail,
 )
 from syncretize.runner.log import ROUND_COLUMNS, round_row
-from syncretize.runner.perturb import is_perturbed
 from syncretize.runner.queue import STATES
 from syncretize.runner.remedy import is_grid_point
 from syncretize.runner.slurm import RUNNING_STATES
@@ -1746,7 +1745,8 @@ def _format(value, log):
 def _point(points, model, columns):
     """A model's grid point, as text for each column.
 
-    A perturbed run ("<i>_<j>p...") shows the grid point it was run around.
+    A perturbed or remedied run ("<i>_<j>p...", "<i>_<j>r...") shows the
+    grid point it was run around.
 
     Args:
         points (dict)
@@ -1760,8 +1760,8 @@ def _point(points, model, columns):
         list of str
             The model's value on each column ("?" where it can't be found).
     """
-    i, _, j = model.partition("_")
-    i, j = int(i), int(j.partition("p")[0])
+    # A perturbed or remedied run ("3_12p0-1", "3_12r1") is its grid point's
+    i, j = map(int, re.match(r"(\d+)_(\d+)", model).groups())
     out = []
     for _, log, part, position in columns:
         try:
@@ -2243,8 +2243,8 @@ def _model_details(snapshot, model):
             ("status", status),
             (
                 "run around",
-                "grid point " + model.partition("p")[0]
-                if is_perturbed(model)
+                "grid point " + re.match(r"\d+_\d+", model)[0]
+                if not is_grid_point(model)
                 else None,
             ),
             *((label, value) for (label, *_), value in zip(columns, point)),

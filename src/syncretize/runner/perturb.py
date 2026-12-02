@@ -147,8 +147,9 @@ def _axes(cloudy_dir, model):
     axes = {}
     for position, axis in enumerate(points["axes"]):
         values = sorted({v[position] for v in points["values"]})
-        # Log-spaced positive axes (e.g. U, nH) are perturbed in log
-        log = values[0] > 0 and values[-1] / values[0] > 10
+        # Positive axes spanning a decade or more (e.g. U, nH) are perturbed
+        # in log
+        log = values[0] > 0 and values[-1] / values[0] >= 10
         grid = [math.log10(v) for v in values] if log else values
         x = points["values"][j][position]
         x = math.log10(x) if log else x

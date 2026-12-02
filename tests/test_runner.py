@@ -856,6 +856,8 @@ def test_points_below_the_ionising_threshold_arent_run(tmp_path, monkeypatch):
     )
 
 
+# A perturbed run with an impossible value (e.g. a negative density) warns
+@pytest.mark.filterwarnings("error::RuntimeWarning")
 def test_failed_models_are_interpolated_from_perturbed_runs(
     tmp_path, monkeypatch
 ):
@@ -885,6 +887,8 @@ def test_failed_models_are_interpolated_from_perturbed_runs(
     assert side["log"] and side["minus"]["x"] < side["x"] < side["plus"]["x"]
     # A side that failed was tried again further out (up to max_steps)
     assert plan["2_5"]["hydrogen_density"]["minus"]["level"] == 2
+    # nH spans just a decade (100-1000 cm^-3), so is perturbed in log
+    assert plan["2_5"]["hydrogen_density"]["log"]
     assert (cloudy_dir / "1" / f"{side['minus']['name']}.in").is_file()
 
     with h5py.File(grid) as hdf:
@@ -1084,11 +1088,13 @@ def test_remedy_config_is_checked(tmp_path):
                 "config": "c23.01-sps",
                 "executable": str(executable),
                 "review": False,
+                "perturb": False,
                 "remedies": [],
             },
         )
     )
     assert run.sections[1]["review"] is None
+    assert run.sections[1]["perturb"] is None
     assert run.sections[1]["remedies"] == []
 
 
@@ -1310,6 +1316,16 @@ def test_watch_failures_leave_out_perturbed_runs():
     ]
     snapshot = {"state": {"failures": {"1_1": "w"}}, "records": records}
     assert _failures(snapshot) == {"1_1": "w", "3_1": "x"}
+
+
+def test_watch_shows_runs_at_their_grid_point():
+    """Perturbed and remedied runs show their grid point's values."""
+    from syncretize.runner.watch import _point
+
+    points = {"incident": {"values": [[0.1], [0.2]]}}
+    columns = [("age", False, "incident", 0)]
+    for model in ("1_3", "1_3p0-1", "1_3r1"):
+        assert _point(points, model, columns) == ["0.2"]
 
 
 def test_worker_puts_back_a_claim_it_has_no_time_for(tmp_path):

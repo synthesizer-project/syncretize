@@ -245,11 +245,11 @@ Interpolating failed models
 
 A model that fails every attempt may fail only because of its exact inputs.
 With ``Cloudy.perturb`` given (``perturb: true`` takes its defaults; it is off
-unless given), once every model has run the finish job runs each such model again slightly
+unless given, or with ``perturb: false``), once every model has run the finish job runs each such model again slightly
 either side of its parameters, along every Cloudy axis of the grid (or along
 its ionisation parameter when the grid has no Cloudy axes), and assembly
 interpolates each pair of successful runs back to the model's own parameters
-(linearly, in log for log-spaced axes such as U and n_H), averaging over the
+(linearly, in log for positive axes spanning a decade or more, such as U and n_H), averaging over the
 axes. The two sides are ``Cloudy.perturb.step`` (default 0.1) of the gap to
 the neighbouring grid value on that side, or ``log_step`` (default 0.05) dex
 for the ionisation parameter; a side that fails is tried again twice as far

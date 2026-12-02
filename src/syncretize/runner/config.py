@@ -300,7 +300,7 @@ def section_name(cloudy):
 def _check_perturb(run_file, where, cloudy):
     """Fill in a section's perturb defaults and check it.
 
-    ``true`` takes all the defaults.
+    ``true`` takes all the defaults and ``false`` turns it off (None).
 
     Args:
         run_file (str)
@@ -311,6 +311,9 @@ def _check_perturb(run_file, where, cloudy):
             The section, whose perturb is filled in.
     """
     given = cloudy["perturb"]
+    if given is False:
+        cloudy["perturb"] = None
+        return
     if given is True:
         given = {}
     perturb = _fill(run_file, "perturb", given, PERTURB_DEFAULTS, f"{where}.")
