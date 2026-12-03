@@ -17,7 +17,7 @@ from synthesizer.exceptions import InconsistentParameter
 from synthesizer.grid import Grid
 
 import syncretize.cloudy.submission_scripts as submission_scripts
-from syncretize.cloudy import cloudy17, cloudy23, cloudy25
+from syncretize.cloudy import cloudy_module
 from syncretize.cloudy.utils import (
     THRESHOLD_KEY,
     below_ionising_threshold,
@@ -247,16 +247,6 @@ def create_cloudy_input(
     with open(yaml_filename, "w") as file:
         yaml.dump(parameters_to_save, file, default_flow_style=False)
 
-    # Select cloudy module based on version
-    # cloudy_version = parameters["cloudy_version"]
-    # if cloudy_version == "c17.03":
-    #     cloudy = cloudy17
-    # elif cloudy_version.startswith("c23") \
-    # 	or cloudy_version.startswith("c25"):
-    #     cloudy = cloudy25
-    # else:
-    #     raise ValueError(f"Unknown Cloudy version: {cloudy_version}")
-
     # If no shape commands are provided, assume we use the standard SED table
     if shape_commands is None:
         shape_commands = ['table SED "input.sed" \n']
@@ -290,8 +280,6 @@ def write_perturbed_input(cloudy_dir, model, name, changes):
         changes (dict):
             The parameters to change, and their new values.
     """
-    from syncretize.cloudy.create_synthesizer_grid import _cloudy_module
-
     incident_index, photoionisation_index = model.split("_")
     with open(
         f"{cloudy_dir}/{incident_index}/{photoionisation_index}.yaml"
@@ -307,7 +295,7 @@ def write_perturbed_input(cloudy_dir, model, name, changes):
         parameters,
         0.0,
         cloudy_dir,
-        _cloudy_module(parameters["cloudy_version"]),
+        cloudy_module(parameters["cloudy_version"]),
     )
 
 
@@ -440,15 +428,7 @@ def create_cloudy_inputs(
     lam = incident_grid.lam
 
     # Use cloudy version to initialise a synthesizer.cloudy object
-    cloudy_version = fixed_photoionisation_params["cloudy_version"]
-    if cloudy_version == "c17.03":
-        cloudy = cloudy17
-    elif cloudy_version.startswith("c23"):
-        cloudy = cloudy23
-    elif cloudy_version.startswith("c25"):
-        cloudy = cloudy25
-    else:
-        raise ValueError(f"Unknown Cloudy version: {cloudy_version}")
+    cloudy = cloudy_module(fixed_photoionisation_params["cloudy_version"])
 
     # Save all the parameters for use later
     parameters_to_save = (
