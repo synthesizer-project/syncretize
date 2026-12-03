@@ -18,8 +18,9 @@ import numpy as np
 from synthesizer.utils.integrate import trapezoid
 from unyt import Angstrom, Hz, Msun, c, dimensionless, erg, s
 
+from syncretize.incident.blackholes.relagn_utils import read_parameters
 from syncretize.incident.builder import GridSpec, Output, build_grid
-from syncretize.parser import Parser, load_params
+from syncretize.parser import Parser
 
 sys.path.append("RELAGN/src/python_version")
 
@@ -41,8 +42,6 @@ def setup(config_file, input_dir=None):
             The grid, with one point per mass and accretion rate.
     """
 
-    axes_names = ["masses", "accretion_rates_eddington", "cosine_inclinations"]
-
     axes_descriptions = {
         "masses": "blackhole masses",
         "accretion_rates_eddington": "BH accretion rate / Eddington accretion"
@@ -56,33 +55,18 @@ def setup(config_file, input_dir=None):
         "cosine_inclinations": dimensionless,
     }
 
-    # open the config file and extract parameters
-    config = load_params(
-        config_file,
-        model_keys=["grid_name"],
-        constant_keys=["cosine_inclinations"],
-        axis_names=[
-            "log10masses",
-            "log10accretion_rates_eddington",
-            "cosine_inclinations",
-        ],
-    )
-    parameters = {**config.constants, **config.axes}
-
-    model_name = config.model["grid_name"]
-    mass = 10 ** np.array(parameters["log10masses"])
-    accretion_rate_eddington = 10 ** np.array(
-        parameters["log10accretion_rates_eddington"]
+    model_name, parameters, axes_values, cosine_inclination, isotropic = (
+        read_parameters(config_file)
     )
 
-    # check whether isotropic or not
-    if np.isscalar(parameters["cosine_inclinations"]):
-        cosine_inclination = parameters["cosine_inclinations"]
-        axes_names.remove("cosine_inclinations")
-        isotropic = True
-    else:
-        cosine_inclination = np.array(parameters["cosine_inclinations"])
-        isotropic = False
+    # Set log_on_read, i.e. which axes should be logged when extracted
+    log_on_read = {
+        "masses": True,
+        "accretion_rates_eddington": True,
+    }
+    if not isotropic:
+        axes_values["cosine_inclinations"] = cosine_inclination
+        log_on_read["cosine_inclinations"] = False
 
     # Model defintion dictionary
     model = {
@@ -91,38 +75,11 @@ def setup(config_file, input_dir=None):
         "family": "qsosed",
     }
 
-    # Define axes values
-    axes_values = {
-        "masses": mass,
-        "accretion_rates_eddington": accretion_rate_eddington,
-    }
-
-    if not isotropic:
-        axes_values["cosine_inclinations"] = cosine_inclination
-
-    # Set log_on_read, i.e. which axes should be logged when extracted
-    # cosine_inclination is set later
-    log_on_read = {
-        "masses": True,
-        "accretion_rates_eddington": True,
-    }
-
     # define axes dictionary which is saved to the HDF5 file
-    axes = {}
-    for axis_name in axes_names:
-        axes[axis_name] = axes_values[axis_name] * axes_units[axis_name]
-
-    axes["masses"].to("Msun")
-
-    print(axes_values)
-    print(axes)
+    axes = {name: v * axes_units[name] for name, v in axes_values.items()}
 
     # initialise default model, to get wavelength grid
-    dagn = relagn()
-    lam = dagn.wave_grid[::-1] * Angstrom
-
-    if not isotropic:
-        log_on_read["cosine_inclinations"] = False
+    lam = relagn().wave_grid[::-1] * Angstrom
 
     return GridSpec(
         grid_name=model_name,

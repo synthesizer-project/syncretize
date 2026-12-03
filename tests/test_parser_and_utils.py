@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from syncretize.cloudy.utils import get_cloudy_params, resolve_param_file
+from syncretize.incident.blackholes.relagn_utils import read_parameters
 from syncretize.parser import Parser, get_choice, load_params
 
 
@@ -177,3 +178,26 @@ def test_load_params_sobol(tmp_path):
 
     with pytest.raises(ValueError, match="can't use Sobol"):
         load_params(path, axis_names=["mass", "spin"])
+
+
+@pytest.mark.parametrize(
+    "name, isotropic", [("relqso-isotropic", True), ("relqso", False)]
+)
+def test_relagn_read_parameters(name, isotropic):
+    path = (
+        Path(__file__).parents[1]
+        / f"parameter_files/incident/blackholes/relqso/{name}.yaml"
+    )
+    grid_name, parameters, axes_values, cos_inc, iso = read_parameters(
+        path, ["spins"]
+    )
+
+    assert iso is isotropic
+    assert list(axes_values) == ["masses", "accretion_rates_eddington"]
+    assert np.allclose(
+        np.log10(axes_values["masses"]), parameters["log10masses"]
+    )
+    if isotropic:
+        assert cos_inc == 0.5
+    else:
+        assert isinstance(cos_inc, np.ndarray) and cos_inc.size > 1

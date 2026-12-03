@@ -21,8 +21,9 @@ from scipy.optimize import brentq
 from synthesizer.exceptions import InconsistentParameter
 from unyt import Angstrom, Hz, Msun, dimensionless, erg, s
 
+from syncretize.incident.blackholes.relagn_utils import read_parameters
 from syncretize.incident.builder import GridSpec, Output, build_grid
-from syncretize.parser import Parser, load_params
+from syncretize.parser import Parser
 
 
 def rename_dictionary_key(
@@ -165,13 +166,6 @@ def setup(config_file, input_dir=None):
             The grid, with one point per combination of the axes.
     """
 
-    axes_names = [
-        "masses",
-        "accretion_rates_eddington",
-        "spins",
-        "cosine_inclinations",
-    ]
-
     axes_descriptions = {
         "masses": "blackhole mass",
         "accretion_rates_eddington": "BH accretion rate / Eddington accretion"
@@ -203,25 +197,8 @@ def setup(config_file, input_dir=None):
     cosine_inclination_range = [0.09, 1.0]
     spin_range = [0.0, 0.998]
 
-    # open the config file and extract parameters
-    config = load_params(
-        config_file,
-        model_keys=["grid_name"],
-        constant_keys=["cosine_inclinations"],
-        axis_names=[
-            "log10masses",
-            "log10accretion_rates_eddington",
-            "spins",
-            "radiative_efficiencies",
-            "cosine_inclinations",
-        ],
-    )
-    parameters = {**config.constants, **config.axes}
-
-    model_name = config.model["grid_name"]
-    mass = 10 ** np.array(parameters["log10masses"])
-    accretion_rate_eddington = 10 ** np.array(
-        parameters["log10accretion_rates_eddington"]
+    model_name, parameters, axes_values, cosine_inclination, isotropic = (
+        read_parameters(config_file, ["spins", "radiative_efficiencies"])
     )
 
     if "spins" in parameters and "radiative_efficiencies" in parameters:
@@ -239,19 +216,8 @@ def setup(config_file, input_dir=None):
         else:
             rad_efficiencies = np.array(parameters["radiative_efficiencies"])
             spin = np.array([invert_spin(eta) for eta in rad_efficiencies])
-            print(f"spin={spin} for rad_efficiencies={rad_efficiencies}")
     else:
         spin = np.array(parameters["spins"])
-
-    # check whether isotropic or not
-    cos_inc_param = parameters["cosine_inclinations"]
-    if np.isscalar(cos_inc_param):
-        cosine_inclination = float(cos_inc_param)
-        axes_names.remove("cosine_inclinations")
-        isotropic = True
-    else:
-        cosine_inclination = np.array(cos_inc_param)
-        isotropic = False
 
     # Check if parameters within range
     if np.any(spin < spin_range[0]) or np.any(spin > spin_range[1]):
@@ -277,30 +243,19 @@ def setup(config_file, input_dir=None):
         "family": "relagn",
     }
 
-    axes_values = {
-        "masses": mass,
-        "accretion_rates_eddington": accretion_rate_eddington,
-        "spins": spin,
-    }
-
+    axes_values["spins"] = spin
     if not isotropic:
-        axes_values["cosine_inclinations"] = np.array(cosine_inclination)
+        axes_values["cosine_inclinations"] = cosine_inclination
+        log_on_read["cosine_inclinations"] = False
 
     # define axes dictionary which is saved to the HDF5 file
-    axes = {}
-    for axis_name in axes_names:
-        axes[axis_name] = axes_values[axis_name] * axes_units[axis_name]
-        axes[axis_name] = axes[axis_name].to(axes_units[axis_name])
-
-    print(axes_values)
-    print(axes)
+    axes = {
+        name: (v * axes_units[name]).to(axes_units[name])
+        for name, v in axes_values.items()
+    }
 
     # initialise default model, to get wavelength grid
-    dagn = relagn()
-    lam = dagn.wave_grid[::-1] * Angstrom
-
-    if not isotropic:
-        log_on_read["cosine_inclinations"] = False
+    lam = relagn().wave_grid[::-1] * Angstrom
 
     if "spins" not in parameters:
         if np.atleast_1d(rad_efficiencies).size > 1:
