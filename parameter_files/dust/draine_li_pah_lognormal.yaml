@@ -1,0 +1,18 @@
+# Lognormal ionised/neutral PAHs at one mass-median radius and width (the
+# previous default PAHs).
+Model:
+  grid_name: dust_extcurve_draine_li_pah_lognormal
+  shape: lognormal
+  materials: [pah_ionised, pah_neutral]
+Constants:
+  densities:
+    pah_ionised: 2.24
+    pah_neutral: 2.24
+Axes:
+  - name: a
+    type: values
+    values: [0.001]
+  - name: sigma
+    type: values
+    values: [0.75]
+Sampling:
