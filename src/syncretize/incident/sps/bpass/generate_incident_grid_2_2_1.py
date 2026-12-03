@@ -7,9 +7,9 @@ various IMFs.
 Individual models can be specified with --model, or all models can be
 processed by setting --model=all.
 
-Note: there is no automatic download available so models need to be downloaded
-manually from:
-https://warwick.ac.uk/fac/sci/physics/research/astro/research/catalogues/bpass/v2p2
+--download fetches the chosen model's tables from the BPASS v2.2.1 release
+(https://warwick.ac.uk/fac/sci/physics/research/astro/research/catalogues/bpass/v2p2)
+into <input-dir>/bpass/<bpass_model>.
 
 Example:
     python generate_incident_grid_2_2_1.py \
@@ -19,13 +19,21 @@ Example:
 """
 
 import os
-import tarfile
 
 import numpy as np
 from unyt import Hz, angstrom, dimensionless, erg, s, yr
 
-from syncretize.grid_io import GridFile
-from syncretize.incident.sps.utils import get_model_filename
+from syncretize.incident.builder import (
+    GridSpec,
+    Output,
+    build_grid,
+    table_point,
+)
+from syncretize.incident.sps.utils import (
+    download_sharepoint_file,
+    extract_gzipped_tables,
+    get_model_filename,
+)
 from syncretize.parser import Parser, get_choice, load_params
 
 
@@ -83,23 +91,43 @@ def parse_spectra_file(filename):
     return wavelength, spectra
 
 
-def untar_data(model, filename, input_dir):
-    model_dir = f"{input_dir}/{model}"
-    with tarfile.open(filename) as tar:
-        tar.extractall(path=model_dir)
+#: The BPASS v2.2 release's (public) SharePoint folder
+RELEASE_URL = (
+    "https://livewarwickac.sharepoint.com/:f:/s/"
+    "Physics-BinaryPopulationandSpectralSynthesisBPASS/"
+    "IgCEO7yhkykTSqSn-THge4yUAThs_a8zmpIuMkmQQTZ-LXY"
+)
 
-    os.remove(filename)
+
+def download_data(model, input_dir):
+    """Download a BPASS v2.2.1 model's spectra and stellar mass tables.
+
+    Args:
+        model (str)
+            The model, e.g. "bpass_v2.2.1_imf_chab300".
+        input_dir (str)
+            The directory to put them in, as <input_dir>/<model>/.
+    """
+    os.makedirs(input_dir, exist_ok=True)
+    archive = f"{input_dir}/{model}.tar.gz"
+    download_sharepoint_file(
+        RELEASE_URL, f"BPASS v2.2.1 full release/{model}.tar.gz", archive
+    )
+    # The archive holds gzipped tables of everything BPASS predicts; only
+    # the spectra and stellar masses (binary and single) are read here
+    extract_gzipped_tables(
+        archive, f"{input_dir}/{model}", ("spectra-", "starmass-")
+    )
+    os.remove(archive)
 
 
-def make_grid(original_model_name, bin, input_dir, grid_dir, param_file=None):
+def read_grid(original_model_name, bin, input_dir):
+    """Read one BPASS model's tables into a GridSpec (a single point)."""
     # returns a dictionary containing the sps model parameters
     model, bpass_imf = resolve_name(original_model_name, bin)
 
     # generate the synthesizer_model_name
     synthesizer_model_name = get_model_filename(model)
-
-    # this is the full path to the ultimate HDF5 grid file
-    out_filename = f"{grid_dir}/{synthesizer_model_name}.hdf5"
 
     # input directory of this specific bpass model (hence the trailing "_")
     input_dir_ = f"{input_dir}/{model['original_model_name']}"
@@ -170,44 +198,84 @@ def make_grid(original_model_name, bin, input_dir, grid_dir, param_file=None):
     # convert log10ages to ages
     ages = 10**log10ages
 
-    # Create the GridFile ready to take outputs
-    out_grid = GridFile(out_filename, param_file=param_file)
-
-    # A dictionary with Boolean values for each axis, where True
-    # indicates that the attribute should be interpolated in
-    # logarithmic space.
-    log_on_read = {"ages": True, "metallicities": True}
-
-    # Write everything out thats common to all models
-    out_grid.write_grid_common(
+    return GridSpec(
+        grid_name=synthesizer_model_name,
         model=model,
         axes={
             "ages": ages * yr,
             "metallicities": metallicities * dimensionless,
         },
         wavelength=wavelengths * angstrom,
-        spectra={"incident": spectra * erg / s / Hz},
+        outputs={
+            "incident": Output(units=erg / s / Hz),
+            "star_fraction": Output(
+                spectra=False,
+                description="Two-dimensional remaining stellar fraction "
+                "grid, [age, Z]",
+            ),
+            "remnant_fraction": Output(
+                spectra=False,
+                description="Two-dimensional remaining remnant fraction "
+                "grid, [age, Z]",
+            ),
+        },
         alt_axes=("log10ages", "metallicities"),
-        log_on_read=log_on_read,
+        # A dictionary with Boolean values for each axis, where True
+        # indicates that the attribute should be interpolated in
+        # logarithmic space.
+        log_on_read={"ages": True, "metallicities": True},
         weight="initial_masses",
+        data={
+            "outputs": {
+                "incident": spectra,
+                "star_fraction": stellar_fraction,
+                "remnant_fraction": remnant_fraction,
+            }
+        },
     )
 
-    # Write datasets specific to BPASS
-    out_grid.write_dataset(
-        "star_fraction",
-        stellar_fraction * dimensionless,
-        "Two-dimensional remaining stellar fraction grid, [age, Z]",
-        log_on_read=False,
-    )
-    out_grid.write_dataset(
-        "remnant_fraction",
-        remnant_fraction * dimensionless,
-        "Two-dimensional remaining remnant fraction grid, [age, Z]",
-        log_on_read=False,
-    )
 
-    # Include the specific ionising photon luminosity
-    out_grid.add_specific_ionising_lum()
+def choices(config_file):
+    """The BPASS model and variant ("bin" or "sin") a config chooses."""
+    config = load_params(config_file, model_keys=["bpass_model", "variant"])
+    model = get_choice(
+        config.model,
+        "bpass_model",
+        [
+            "bpass_v2.2.1_imf_chab100",
+            "bpass_v2.2.1_imf_chab300",
+            "bpass_v2.2.1_imf100_300",
+            "bpass_v2.2.1_imf135_300",
+            "bpass_v2.2.1_imf170_300",
+            "bpass_v2.2.1_imf100_100",
+            "bpass_v2.2.1_imf135_100",
+            "bpass_v2.2.1_imf170_100",
+        ],
+    )
+    bin = get_choice(config.model, "variant", ["bin", "sin"])
+    return model, bin
+
+
+def setup(config_file, input_dir):
+    """Read the config and the BPASS tables (see syncretize.incident.builder).
+
+    Args:
+        config_file (str)
+            The parameter file.
+        input_dir (str)
+            The directory holding the source data, in bpass/<bpass_model>.
+
+    Returns:
+        GridSpec
+            The whole grid, as a single point.
+    """
+    model, bin = choices(config_file)
+    print(model, bin)
+    return read_grid(model, bin, f"{input_dir}/bpass")
+
+
+#: The whole table is read in setup, so the grid is a single point
+generate_point = table_point
 
 
 if __name__ == "__main__":
@@ -220,48 +288,13 @@ if __name__ == "__main__":
     # Unpack the arguments
     args = parser.parse_args()
 
-    # open the config file and extract parameters
-    config = load_params(
-        args.config_file,
-        model_keys=["bpass_model", "variant"],
+    if args.download:
+        download_data(choices(args.config_file)[0], f"{args.input_dir}/bpass")
+
+    build_grid(
+        setup(args.config_file, args.input_dir),
+        generate_point,
+        args.grid_dir,
+        param_file=args.config_file,
+        cores=args.cores,
     )
-
-    # the directory to store downloaded input files
-    input_dir = args.input_dir
-
-    # the directory to store the grid
-    grid_dir = args.grid_dir
-
-    # define base sps model
-    sps_name = "bpass"
-
-    # append sps_name to input_dir to define where to store downloaded input
-    # files
-    input_dir += f"/{sps_name}"
-
-    # get the model chosen in the config file
-    models = [
-        get_choice(
-            config.model,
-            "bpass_model",
-            [
-                "bpass_v2.2.1_imf_chab100",
-                "bpass_v2.2.1_imf_chab300",
-                "bpass_v2.2.1_imf100_300",
-                "bpass_v2.2.1_imf135_300",
-                "bpass_v2.2.1_imf170_300",
-                "bpass_v2.2.1_imf100_100",
-                "bpass_v2.2.1_imf135_100",
-                "bpass_v2.2.1_imf170_100",
-            ],
-        )
-    ]
-
-    # loop over all models
-    for model in models:
-        print("-" * 50)
-        print(model)
-        for bin in [get_choice(config.model, "variant", ["bin", "sin"])]:
-            make_grid(
-                model, bin, input_dir, grid_dir, param_file=args.config_file
-            )

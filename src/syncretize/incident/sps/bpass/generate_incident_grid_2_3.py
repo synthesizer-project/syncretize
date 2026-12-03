@@ -6,18 +6,12 @@ v2.3 has 5 different values of the alpha enhancement. The processing at the
 moment create grid files for both individual alpha enhancements and then a 3D
 grid where alpha_enhancement is an axis.
 
-Note: there is no automatic download available so models need to be downloaded
-manually from:
-https://warwick.ac.uk/fac/sci/physics/research/astro/research/catalogues/bpass/
-
-The current is currently stored in 5 separate archives - one for each different
-alpha-enhancement. However, this is not convenient so it makes more sense to
-create a single directory and move all the files into there. That is,
-
-<after extracting the files>
-mkdir bpass_v2.3_imf135_300
-mv bpass_v2.3.a*/* bpass_v2.3_imf135_300/
-rm -rf bpass_v2.3.a*
+--download fetches the tables of the alpha enhancements the config needs from
+the BPASS v2.3 release
+(https://warwick.ac.uk/fac/sci/physics/research/astro/research/catalogues/bpass/)
+into <input-dir>/bpass/bpass_v2.3_imf135_300. The release stores them in 5
+separate archives, one for each alpha enhancement, whose tables all go in that
+one directory.
 
 Example:
     python generate_incident_grid_2_3.py \
@@ -25,11 +19,22 @@ Example:
     --grid-dir path/to/grid/dir \
 """
 
+import os
+
 import numpy as np
 from unyt import Hz, angstrom, dimensionless, erg, s, yr
 
-from syncretize.grid_io import GridFile
-from syncretize.incident.sps.utils import get_model_filename
+from syncretize.incident.builder import (
+    GridSpec,
+    Output,
+    build_grid,
+    table_point,
+)
+from syncretize.incident.sps.utils import (
+    download_sharepoint_file,
+    extract_gzipped_tables,
+    get_model_filename,
+)
 from syncretize.parser import Parser, get_choice, load_params
 
 
@@ -90,15 +95,8 @@ def parse_spectra_file(filename):
     return wavelength, spectra
 
 
-def make_single_alpha_grid(
-    original_model_name,
-    input_dir,
-    grid_dir,
-    ae="+00",
-    bs="bin",
-    param_file=None,
-):
-    """make a grid for a single alpha enhancement"""
+def read_single_alpha_grid(original_model_name, input_dir, ae="+00", bs="bin"):
+    """Read a grid for a single alpha enhancement (a single point)."""
 
     # convert bpass alpha code (e.g. '+02' into a numerical alpha e.g. 0.2)
     alpha = float(ae) / 10.0
@@ -112,9 +110,6 @@ def make_single_alpha_grid(
     synthesizer_model_name = get_model_filename(model)
 
     print(synthesizer_model_name)
-
-    # this is the full path to the ultimate HDF5 grid file
-    out_filename = f"{grid_dir}/{synthesizer_model_name}.hdf5"
 
     # input directory of this specific bpass model (hence the trailing "_")
     input_dir_ = f"{input_dir}/{model['original_model_name']}"
@@ -152,12 +147,6 @@ def make_single_alpha_grid(
     na = len(ages)
 
     # set up outputs
-
-    # the ionising photon production rate
-    log10_specific_ionising_lum = {}
-    for ion in ["HI", "HeII"]:
-        log10_specific_ionising_lum[ion] = np.zeros((na, nmetal))
-
     spectra = np.zeros((na, nmetal, len(wavelengths)))
 
     for imetal, metal in enumerate(metallicities):
@@ -180,45 +169,33 @@ def make_single_alpha_grid(
             spec_ *= wavelengths / nu  # erg s^-1 Hz^-1 Msol^-1
             spectra[ia, imetal, :] = spec_
 
-    # Create the GridFile ready to take outputs
-    out_grid = GridFile(out_filename, param_file=param_file)
-
-    # A dictionary with Boolean values for each axis, where True
-    # indicates that the attribute should be interpolated in
-    # logarithmic space.
-    log_on_read = {"ages": True, "metallicities": True}
-
-    # Write everything out thats common to all models
-    out_grid.write_grid_common(
+    return GridSpec(
+        grid_name=synthesizer_model_name,
         model=model,
         axes={
             "ages": ages * yr,
             "metallicities": metallicities * dimensionless,
         },
         wavelength=wavelengths * angstrom,
-        spectra={"incident": spectra * erg / s / Hz},
+        outputs={"incident": Output(units=erg / s / Hz)},
         alt_axes=("log10ages", "metallicities"),
-        log_on_read=log_on_read,
+        # A dictionary with Boolean values for each axis, where True
+        # indicates that the attribute should be interpolated in
+        # logarithmic space.
+        log_on_read={"ages": True, "metallicities": True},
         weight="initial_masses",
+        data={"outputs": {"incident": spectra}},
     )
 
-    # Include the specific ionising photon luminosity
-    out_grid.add_specific_ionising_lum()
 
-
-def make_full_grid(
-    original_model_name, input_dir, grid_dir, bs="bin", param_file=None
-):
-    """make a full grid for different alpha-ehancements"""
+def read_full_grid(original_model_name, input_dir, bs="bin"):
+    """Read a full grid for different alpha-ehancements (a single point)."""
 
     # returns a dictionary containing the sps model parameters
     model, bpass_imf = resolve_name(original_model_name, bs)
 
     # generate the synthesizer_model_name
     synthesizer_model_name = get_model_filename(model)
-
-    # this is the full path to the ultimate HDF5 grid file
-    out_filename = f"{grid_dir}/{synthesizer_model_name}.hdf5"
 
     # input directory of this specific bpass model (hence the trailing "_")
     input_dir_ = f"{input_dir}/{model['original_model_name']}"
@@ -246,10 +223,7 @@ def make_full_grid(
     # create alpha-enhancement grid
 
     # list of available alpha enhancements
-    alpha_enhancements = np.array([-0.2, 0.0, 0.2, 0.4, 0.6])
-
-    # look up dictionary for filename
-    ae_to_aek = {-0.2: "-02", 0.0: "+00", 0.2: "+02", 0.4: "+04", 0.6: "+06"}
+    alpha_enhancements = np.array(list(ALPHA_CODES))
 
     # first metallicity
     metalk = map_met_to_key[metallicities[0]]
@@ -270,17 +244,11 @@ def make_full_grid(
     nae = len(alpha_enhancements)
 
     # set up outputs
-
-    # the ionising photon production rate
-    log10_specific_ionising_lum = {}
-    log10_specific_ionising_lum["HI"] = np.zeros((na, nmetal, nae))
-    log10_specific_ionising_lum["HeII"] = np.zeros((na, nmetal, nae))
-
     spectra = np.zeros((na, nmetal, nae, len(wavelengths)))
 
     for imetal, metal in enumerate(metallicities):
         for iae, alpha_enhancement in enumerate(alpha_enhancements):
-            aek = ae_to_aek[alpha_enhancement]
+            aek = ALPHA_CODES[alpha_enhancement]
             metalk = map_met_to_key[metal]
 
             # --- get remaining and remnant fraction
@@ -303,33 +271,109 @@ def make_full_grid(
 
                 spectra[ia, imetal, iae, :] = spec_  # Lsol AA^-1 10^6 Msol^-1
 
-    # Create the GridFile ready to take outputs
-    out_grid = GridFile(out_filename, param_file=param_file)
-
-    log_on_read = {
-        "ages": True,
-        "metallicities": False,
-        "alpha_enhancement": False,
-    }
-
-    # Write everything out thats common to all models
-    out_grid.write_grid_common(
+    return GridSpec(
+        grid_name=synthesizer_model_name,
         model=model,
         axes={
             "ages": ages * yr,
             "metallicities": metallicities * dimensionless,
             "alpha_enhancement": alpha_enhancements * dimensionless,
         },
-        descriptions={"alpha_enhancement": r"alpha ehanncement [\alpha/Fe]"},
         wavelength=wavelengths * angstrom,
-        spectra={"incident": spectra * erg / s / Hz},
+        outputs={"incident": Output(units=erg / s / Hz)},
+        descriptions={"alpha_enhancement": r"alpha ehanncement [\alpha/Fe]"},
         alt_axes=("log10ages", "metallicities", "alpha_enhancements"),
-        log_on_read=log_on_read,
+        log_on_read={
+            "ages": True,
+            "metallicities": False,
+            "alpha_enhancement": False,
+        },
         weight="initial_masses",
+        data={"outputs": {"incident": spectra}},
     )
 
-    # Include the specific ionising photon luminosity
-    out_grid.add_specific_ionising_lum()
+
+#: The BPASS v2.3 release's (public) SharePoint folder
+RELEASE_URL = (
+    "https://livewarwickac.sharepoint.com/:f:/s/"
+    "Physics-BinaryPopulationandSpectralSynthesisBPASS/"
+    "EvWhfKfIfFJCs-yyo7YztrUBFHtE4QzQk3WDLSf9ytLuEw"
+)
+
+#: The BPASS file codes for each alpha enhancement
+ALPHA_CODES = {-0.2: "-02", 0.0: "+00", 0.2: "+02", 0.4: "+04", 0.6: "+06"}
+
+#: The only v2.3 model (binary stars, broken power law IMF up to 300 Msun)
+MODEL = "bpass_v2.3_imf135_300"
+
+
+def choices(config_file):
+    """The alpha enhancement codes a config needs, and if it is an axis."""
+    config = load_params(
+        config_file,
+        constant_keys=["alpha_enhancement"],
+        axis_names=["alpha_enhancement"],
+    )
+    if "alpha_enhancement" in config.axes:
+        if list(config.axes["alpha_enhancement"]) != list(ALPHA_CODES):
+            raise ValueError(
+                f"The alpha_enhancement axis must be {list(ALPHA_CODES)}"
+            )
+        return list(ALPHA_CODES.values()), True
+    alpha = get_choice(config.constants, "alpha_enhancement", ALPHA_CODES)
+    return [ALPHA_CODES[alpha]], False
+
+
+def download_data(codes, input_dir):
+    """Download the BPASS v2.3 spectra and ionising photon tables.
+
+    Args:
+        codes (list of str)
+            The alpha enhancement codes, e.g. ["+00"].
+        input_dir (str)
+            The directory to put them in, as <input_dir>/<MODEL>/.
+    """
+    os.makedirs(input_dir, exist_ok=True)
+    for code in codes:
+        archive = f"{input_dir}/bpass_v2.3.a{code}.tar.gz"
+        download_sharepoint_file(
+            RELEASE_URL, f"bpass_v2.3.a{code}.tar.gz", archive
+        )
+        extract_gzipped_tables(
+            archive, f"{input_dir}/{MODEL}", ("spectra-", "ionizing-")
+        )
+        os.remove(archive)
+
+
+def setup(config_file, input_dir):
+    """Read the config and the BPASS tables (see syncretize.incident.builder).
+
+    Args:
+        config_file (str)
+            The parameter file.
+        input_dir (str)
+            The directory holding the source data, in bpass/<model>.
+
+    Returns:
+        GridSpec
+            The whole grid, as a single point.
+    """
+    # (the only model available; no single star models)
+    bs = "bin"
+    input_dir = f"{input_dir}/bpass"
+
+    # make a full 3D grid if alpha enhancement is an axis
+    codes, full = choices(config_file)
+    if full:
+        return read_full_grid(MODEL, input_dir, bs=bs)
+
+    # otherwise a grid with a single alpha enahancement value
+    print(codes[0])
+    return read_single_alpha_grid(MODEL, input_dir, ae=codes[0], bs=bs)
+
+
+#: The whole table is read in setup, so the grid is a single point
+generate_point = table_point
 
 
 if __name__ == "__main__":
@@ -342,64 +386,13 @@ if __name__ == "__main__":
     # Unpack the arguments
     args = parser.parse_args()
 
-    # open the config file and extract parameters
-    config = load_params(
-        args.config_file,
-        constant_keys=["alpha_enhancement"],
-        axis_names=["alpha_enhancement"],
+    if args.download:
+        download_data(choices(args.config_file)[0], f"{args.input_dir}/bpass")
+
+    build_grid(
+        setup(args.config_file, args.input_dir),
+        generate_point,
+        args.grid_dir,
+        param_file=args.config_file,
+        cores=args.cores,
     )
-
-    # The BPASS file codes for each alpha enhancement
-    alpha_codes = {-0.2: "-02", 0.0: "+00", 0.2: "+02", 0.4: "+04", 0.6: "+06"}
-
-    # flags whether to build individual grids or the full grid.
-    full = "alpha_enhancement" in config.axes
-    individual = not full
-    if full and list(config.axes["alpha_enhancement"]) != list(alpha_codes):
-        raise ValueError(
-            f"The alpha_enhancement axis must be {list(alpha_codes)}"
-        )
-
-    # the directory to store downloaded input files
-    input_dir = args.input_dir
-
-    # the directory to store the grid
-    grid_dir = args.grid_dir
-
-    # define sps name used to store the input files
-    sps_name = "bpass"
-
-    # append sps_name to input_dir to define where to store downloaded input
-    # files
-    input_dir += f"/{sps_name}"
-
-    # (the only model available)
-    models = ["bpass_v2.3_imf135_300"]
-
-    for model in models:
-        for bs in ["bin"]:  # no single star models , 'sin'
-            # make a grid with a single alpha enahancement value
-            if individual:
-                alpha = get_choice(
-                    config.constants, "alpha_enhancement", alpha_codes
-                )
-                for ae in [alpha_codes[alpha]]:
-                    print(ae)
-                    out_filename = make_single_alpha_grid(
-                        model,
-                        input_dir,
-                        grid_dir,
-                        ae=ae,
-                        bs=bs,
-                        param_file=args.config_file,
-                    )
-
-            # make a full 3D grid
-            if full:
-                out_filename = make_full_grid(
-                    model,
-                    input_dir,
-                    grid_dir,
-                    bs=bs,
-                    param_file=args.config_file,
-                )
