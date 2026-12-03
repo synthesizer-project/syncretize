@@ -1,6 +1,10 @@
 """What grids record about how they were made (syncretize.provenance)."""
 
+import subprocess
+from pathlib import Path
+
 import h5py
+import pytest
 
 from syncretize import provenance
 from syncretize.grid_io import GridFile
@@ -40,6 +44,22 @@ def test_source_data_are_the_files_read(tmp_path):
     assert str((tmp_path / "written.dat").resolve()) not in found
 
 
+def _in_git_checkout():
+    try:
+        subprocess.run(
+            ["git", "rev-parse", "--git-dir"],
+            cwd=Path(provenance.__file__).parent,
+            check=True,
+            capture_output=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return False
+    return True
+
+
+@pytest.mark.skipif(
+    not _in_git_checkout(), reason="syncretize isn't run from a git checkout"
+)
 def test_software_names_the_commit(tmp_path):
     # Run from a git checkout, the commit and its uncommitted changes
     software = provenance.software()

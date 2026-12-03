@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 import pytest
-from test_runner import ROOT, cloudy_run, write_run
+from test_runner import ROOT, cloudy_run, set_up_run, write_run
 
 from syncretize.runner import Runner, slurm
 
@@ -82,10 +82,7 @@ def test_run_submits_the_start_job(tmp_path, jobs):
     runner = Runner(
         write_run(
             tmp_path,
-            Run={
-                "name": "test",
-                "work_dir": "work",
-                "grid_dir": "grids",
+            run={
                 "environment": "source env.sh",
                 "slurm": SLURM,
                 "incident": {"cores": 2},
@@ -194,8 +191,7 @@ def test_finish_submits_assembly_when_done(tmp_path, monkeypatch, jobs):
 
 def test_worker_names_its_claims_after_its_array_task(tmp_path, monkeypatch):
     """A worker names its claims after its Slurm array job and task."""
-    section, queue = cloudy_run(tmp_path, monkeypatch, {})
-    section.setup(section.config.incident["grid"])
+    section, queue = set_up_run(tmp_path, monkeypatch, {})
     result = subprocess.run(
         [sys.executable, "-m", "syncretize.runner", "work"]
         + [section.config.path, "--walltime", "00:20:00"],

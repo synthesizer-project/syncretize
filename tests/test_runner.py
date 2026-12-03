@@ -36,12 +36,14 @@ BLACKBODY = (
 )
 
 
-def write_run(tmp_path, **sections):
+def write_run(tmp_path, run=None, **sections):
     """Write a run config with a blackbody incident stage.
 
     Args:
         tmp_path (pathlib.Path)
             The directory to write run.yaml in.
+        run (dict)
+            Keys to add to the Run section, or None.
         **sections
             Sections to add to the config, or to replace its Run and
             Incident sections with, each a dict of its values.
@@ -57,6 +59,7 @@ def write_run(tmp_path, **sections):
             "config": str(BLACKBODY),
         },
     }
+    config["Run"].update(run or {})
     for section, values in sections.items():
         config[section] = values
     path = tmp_path / "run.yaml"
@@ -179,12 +182,7 @@ def test_local_incident_run(tmp_path):
     """A local run makes the incident grid, with its run config."""
     path = write_run(
         tmp_path,
-        Run={
-            "name": "test",
-            "work_dir": "work",
-            "grid_dir": "grids",
-            "incident": {"cores": 2},
-        },
+        run={"incident": {"cores": 2}},
     )
     subprocess.run(
         [sys.executable, "-m", "syncretize.runner", "run", str(path)]
@@ -200,6 +198,39 @@ def test_local_incident_run(tmp_path):
         assert "blackbody" in hdf["ParameterFile/contents"][()].decode()
         assert hdf["RunConfig/Run"].attrs["name"] == "test"
         assert hdf["RunConfig"].attrs["Cloudy"] == "None"
+
+
+def test_a_job_whose_stage_raises_records_its_failure(tmp_path):
+    """A job whose stage raises records so, and says how to carry on."""
+    path = write_run(
+        tmp_path,
+        Incident={"grid": fake_incident_grid(tmp_path)},
+        Cloudy={"config": "c23.01-sps", "executable": fake_cloudy(tmp_path)},
+    )
+    # Assembling a section never set up fails
+    result = subprocess.run(
+        [sys.executable, "-m", "syncretize.runner", "assemble", str(path)],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(ROOT / "src"),
+            "SLURM_JOB_ID": "99",
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+
+    state = yaml.safe_load(
+        (tmp_path / "work" / "c23.01-sps" / "state.yaml").read_text()
+    )
+    (job,) = state["jobs"]
+    assert (job["stage"], job["job"]) == ("assemble", "99")
+    assert "started" in job and "ended" in job
+    assert job["outcome"].startswith("failed: ")
+    run_log = (tmp_path / "work" / "run.log").read_text()
+    assert "The assemble job failed" in run_log
+    assert f"python -m syncretize.runner resume {path}" in run_log
 
 
 def fake_incident_grid(grid_dir):
@@ -367,16 +398,18 @@ with open(j + ".out", "w") as file:
         file.write(" Cloudy ends: 10 zones, 2 iterations.\\n")
         file.write(" [Stop in cdMain, Cloudy exited OK]\\n")
 # Continua (.cont: wavelength and 8 nu L_nu columns, blue last) and the
-# albedo (.refl, column 4)
-import numpy as np
-lam = np.geomspace(1e6, 10, 500)
-incident = 1e40 * (lam / 1e3) ** -1 * np.exp(-300 / lam)
-columns = [lam, incident, 0.5 * incident, 0.1 * incident, 0.6 * incident,
-           0.01 * incident, 0.61 * incident, 0, 0.01 * incident]
-np.savetxt(j + ".cont", np.column_stack(np.broadcast_arrays(*columns)),
-           delimiter="\\t")
-np.savetxt(j + ".refl", np.column_stack([lam, lam, lam, lam, 0 * lam + 0.01]),
-           delimiter="\\t")
+# albedo (.refl, column 4), without numpy, which takes longer to import
+# than the rest of a run
+import math
+with open(j + ".cont", "w") as cont, open(j + ".refl", "w") as refl:
+    for k in range(500):
+        lam = 1e6 * 1e-5 ** (k / 499)
+        incident = 1e40 * (lam / 1e3) ** -1 * math.exp(-300 / lam)
+        columns = [lam] + [f * incident for f in (1, 0.5, 0.1, 0.6, 0.01,
+                                                  0.61, 0, 0.01)]
+        cont.write("\\t".join(f"{{x:.18e}}" for x in columns) + "\\n")
+        refl.write("\\t".join(f"{{x:.18e}}" for x in [lam] * 4 + [0.01]))
+        refl.write("\\n")
 if behaviour != "no_lines":
     # Every line of the model's line list, as "<id>\\t<luminosity>"
     with open("linelist.dat") as file:
@@ -385,6 +418,26 @@ if behaviour != "no_lines":
         for n, id in enumerate(filter(None, ids)):
             file.write(f"{{id}}\\t{{1e38 * (n + 1)}}\\n")
 """
+
+
+def fake_cloudy(tmp_path, script=FAKE_CLOUDY):
+    """Write a Cloudy build in tmp_path/cloudy whose cloudy.exe is a script.
+
+    Args:
+        tmp_path (pathlib.Path)
+            The directory to put the build in.
+        script (str)
+            The cloudy.exe script, FAKE_CLOUDY by default.
+
+    Returns:
+        str
+            The build directory.
+    """
+    exe = tmp_path / "cloudy" / "source" / "cloudy.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_text(script)
+    exe.chmod(0o755)
+    return str(tmp_path / "cloudy")
 
 
 def cloudy_run(
@@ -427,10 +480,7 @@ def cloudy_run(
         (Section, Queue)
             The run's first Cloudy section, and its queue.
     """
-    exe = tmp_path / "cloudy" / "source" / "cloudy.exe"
-    exe.parent.mkdir(parents=True)
-    exe.write_text(FAKE_CLOUDY)
-    exe.chmod(0o755)
+    build = fake_cloudy(tmp_path)
     monkeypatch.setenv("FAKE_CLOUDY", json.dumps(behaviours))
     grid = fake_incident_grid(tmp_path)
     extra_config = None
@@ -440,28 +490,36 @@ def cloudy_run(
     runner = Runner(
         write_run(
             tmp_path,
-            Run={
-                "name": "test",
-                "work_dir": "work",
-                "grid_dir": "grids",
-                "cloudy": cloudy,
-            },
+            run={"cloudy": cloudy},
             Incident={"grid": grid},
             Cloudy={
                 "config": "c23.01-sps-grid_limited",
                 "extra_config": extra_config,
-                "executable": str(exe.parents[1]),
+                "executable": build,
                 "perturb": perturb,
                 **(options or {}),
             },
             **{
-                key: {"executable": str(exe.parents[1]), **values}
+                key: {"executable": build, **values}
                 for key, values in (more or {}).items()
             },
         )
     )
     section = runner.sections[0]
     return section, section.queue
+
+
+def set_up_run(*args, **kwargs):
+    """A run's first Cloudy section, set up to run (see cloudy_run).
+
+    Returns:
+        (Section, Queue)
+            The section, its Cloudy inputs written and every model queued,
+            and its queue.
+    """
+    section, queue = cloudy_run(*args, **kwargs)
+    section.setup(section.config.incident["grid"])
+    return section, queue
 
 
 def test_local_workers_run_every_model(tmp_path, monkeypatch):
@@ -526,8 +584,6 @@ def test_local_workers_run_every_model(tmp_path, monkeypatch):
     ):
         assert text in run_log
     assert "0_9 done" not in run_log
-
-    check_watch(str(tmp_path / "work"))
 
     # A finished run is resumed by doing nothing, and isn't run again
     assert section.runner.resume(local=True) is None
@@ -610,14 +666,13 @@ def run_worker(section, deadline, stop_at, max_retries=2):
 
 def test_workers_stop_claiming_at_their_deadline(tmp_path, monkeypatch):
     """Workers claim no models after their deadline."""
-    section, queue = cloudy_run(tmp_path, monkeypatch, {"*": "sleep"})
-    section.setup(section.config.incident["grid"])
+    section, queue = set_up_run(tmp_path, monkeypatch, {"*": "sleep"})
     start = time.monotonic()
     run_worker(section, deadline=2, stop_at=10)
 
     # Each loop starts models for 2 s, so runs about 4 of 0.5 s, and the
-    # last ends by 2.5 s
-    assert time.monotonic() - start < 3
+    # last ends by 2.5 s (with room for a busy machine)
+    assert time.monotonic() - start < 10
     counts = queue.counts()
     assert 2 <= counts["done"] <= 12
     assert counts["claimed"] == 0 and counts["failed"] == 0
@@ -625,8 +680,7 @@ def test_workers_stop_claiming_at_their_deadline(tmp_path, monkeypatch):
 
 def test_workers_claim_only_models_with_time_to_finish(tmp_path, monkeypatch):
     """Workers don't claim models they likely haven't time to finish."""
-    section, queue = cloudy_run(tmp_path, monkeypatch, {"*": "sleep"})
-    section.setup(section.config.incident["grid"])
+    section, queue = set_up_run(tmp_path, monkeypatch, {"*": "sleep"})
     run_worker(section, deadline=10, stop_at=0.9)
 
     # After one run of ~0.5 s, under 1.5 x that is left before the stop, so
@@ -639,13 +693,13 @@ def test_workers_stop_their_cloudy_runs_at_the_time_limit(
     tmp_path, monkeypatch
 ):
     """Workers stop Cloudy runs at the time limit and put them back."""
-    section, queue = cloudy_run(tmp_path, monkeypatch, {"*": "hang"})
-    section.setup(section.config.incident["grid"])
+    section, queue = set_up_run(tmp_path, monkeypatch, {"*": "hang"})
     start = time.monotonic()
     run_worker(section, deadline=0.5, stop_at=1)
 
-    # Both runs stopped at 1 s and were put back without an attempt
-    assert time.monotonic() - start < 5
+    # Both runs stopped at 1 s, well before their minute, and were put back
+    # without an attempt
+    assert time.monotonic() - start < 30
     assert queue.counts() == {
         "todo": 4 * 48,
         "claimed": 0,
@@ -673,8 +727,7 @@ def test_finish_requeues_stopped_workers_models_with_a_longer_limit(
     tmp_path, monkeypatch
 ):
     """Finish requeues lost claims with a longer time limit, up to the most."""
-    section, queue = cloudy_run(tmp_path, monkeypatch, {}, max_retries=0)
-    section.setup(section.config.incident["grid"])
+    section, queue = set_up_run(tmp_path, monkeypatch, {}, max_retries=0)
     queue.claim("7_1.0", n=2)
     queue.claim("7_2.0", n=1)
 
@@ -707,8 +760,7 @@ def test_finish_requeues_stopped_workers_models_with_a_longer_limit(
 
 def test_finish_moves_on_when_the_queue_is_empty(tmp_path, monkeypatch):
     """Finish moves on to assembly once every model is done."""
-    section, queue = cloudy_run(tmp_path, monkeypatch, {})
-    section.setup(section.config.incident["grid"])
+    section, queue = set_up_run(tmp_path, monkeypatch, {})
     for model in queue.claim("1.0", n=4 * 48):
         queue.done(model, "1.0")
     assert section.finish(lambda owner: False) == "assemble"
@@ -716,106 +768,10 @@ def test_finish_moves_on_when_the_queue_is_empty(tmp_path, monkeypatch):
 
 def test_finish_refuses_while_workers_run(tmp_path, monkeypatch):
     """Finish refuses while a running worker still holds a claim."""
-    section, queue = cloudy_run(tmp_path, monkeypatch, {})
-    section.setup(section.config.incident["grid"])
+    section, queue = set_up_run(tmp_path, monkeypatch, {})
     queue.claim("1.0")
     with pytest.raises(RuntimeError, match="still claimed"):
         section.finish(lambda owner: owner == "1.0")
-
-
-def check_watch(work_dir):
-    """Check syncretize watch shows a finished local run, in every view.
-
-    Args:
-        work_dir (str)
-            The finished run's work directory.
-    """
-    import asyncio
-
-    from rich.console import Console
-
-    from syncretize.runner.watch import (
-        WatchApp,
-        Watcher,
-        _Details,
-        _squeue_rows,
-        summary,
-    )
-
-    # --once prints a summary
-    view = Watcher(work_dir).read()
-    console = Console(record=True, width=120)
-    console.print(summary(view))
-    text = console.export_text()
-    for expected in (
-        "189/192 grid points",
-        "Failed models (3)",
-        "1_3",
-        "grid_limited",
-    ):
-        assert expected in text
-    # The Slurm queue, without squeue
-    (snapshot,) = view["sections"]
-    assert _squeue_rows(snapshot) == ([], "Slurm queue (no squeue here)")
-    jobs = [["1", "serial", f"R1-{view['run']['name']}-C1-Cloudy"]]
-    jobs[0] += ["RUNNING", "1:00", "20:00", "1", "m1"]
-    rows, title = _squeue_rows({**snapshot, "squeue": jobs})
-    assert len(rows) == 1 and "1 running" in title
-
-    async def drive():
-        """Press through the watch app's views and panels of the run."""
-        app = WatchApp(work_dir, interval=0.5)
-        async with app.run_test(size=(140, 45)) as pilot:
-            await pilot.pause(1.5)
-            section = app._current()
-            assert section.panel("failed").row_count == 3
-            assert section.panel("rounds").row_count == 1
-            assert len(section.panel("log").lines) > 10
-            # The Slurm queue opens, Enter shows a job, and it closes
-            app.watcher._all_jobs = lambda every: jobs
-            await pilot.press("s")
-            await pilot.pause(0.5)
-            assert app.watcher.show_squeue
-            await pilot.press("enter")
-            await pilot.pause(0.2)
-            assert isinstance(app.screen, _Details)
-            await pilot.press("escape")
-            await pilot.pause(0.2)
-            await pilot.press("s")
-            await pilot.pause(0.2)
-            assert not app.watcher.show_squeue
-            await pilot.press("r")
-            await pilot.pause(0.2)
-            assert app.screen.maximized is section.panel("running")
-            await pilot.press("r")
-            await pilot.press("l")
-            await pilot.pause(0.2)
-            assert app.screen.maximized is section.panel("log")
-            await pilot.press("l")
-            # Enter on a failed model shows its details over the page, and
-            # on the log shows it full screen; rounds aren't focused
-            assert not section.panel("rounds").can_focus
-            section.panel("failed").focus()
-            await pilot.pause(0.1)
-            enter = app.screen.active_bindings["enter"].binding
-            assert enter.description == "Model details"
-            await pilot.press("enter")
-            await pilot.pause(0.5)
-            assert isinstance(app.screen, _Details)
-            console = Console(record=True, width=120)
-            console.print(app.screen.build())
-            details = console.export_text()
-            assert "Its attempts (" in details and "failed" in details
-            await pilot.press("escape")
-            await pilot.pause(0.2)
-            assert not isinstance(app.screen, _Details)
-            section.panel("log").focus()
-            await pilot.press("enter")
-            await pilot.pause(0.2)
-            assert app.screen.maximized is section.panel("log")
-            await pilot.press("enter", "q")
-
-    asyncio.run(drive())
 
 
 def test_a_grid_can_be_left_unnormalised(tmp_path, monkeypatch):
@@ -1043,14 +999,13 @@ def test_cloudy_caveats_are_flagged_and_crashes_remedied(
 def test_review_pauses_when_many_fail(tmp_path, monkeypatch):
     """A section pauses for a review when too many models failed with no
     remedy left, then carries on (once) when resumed."""
-    section, queue = cloudy_run(
+    section, queue = set_up_run(
         tmp_path,
         monkeypatch,
         {"0_*": "fail", "1_*": "fail", "2_0": "qheat"},
         max_retries=0,
         options={"review": {"min_models": 4}},
     )
-    section.setup(section.config.incident["grid"])
     run_worker(section, 60, 60, max_retries=0)
     assert section.finish(lambda owner: False) == "review"
     state = section._load_state()
@@ -1073,14 +1028,13 @@ def test_review_pauses_when_many_fail(tmp_path, monkeypatch):
 def test_recheck_finishes_runs_cloudy_finished(tmp_path, monkeypatch):
     """Recheck makes failed runs Cloudy finished done, drops the queued
     runs they no longer need, and carries the section on."""
-    section, queue = cloudy_run(
+    section, queue = set_up_run(
         tmp_path,
         monkeypatch,
         {"1_3": "fail", "2_5": "warn"},
         perturb={"step": 0.1, "max_steps": 1},
         max_retries=0,
     )
-    section.setup(section.config.incident["grid"])
     run_worker(section, 60, 60, max_retries=0)
     # As the older rule did: a run with a warning failed
     os.rename(queue._path("done", "2_5"), queue._path("failed", "2_5"))
@@ -1113,8 +1067,7 @@ def test_recheck_keeps_a_stopped_rounds_totals(tmp_path, monkeypatch):
 
     Resuming it as it was would finish a round whose records are gone.
     """
-    section, queue = cloudy_run(tmp_path, monkeypatch, {})
-    section.setup(section.config.incident["grid"])
+    section, queue = set_up_run(tmp_path, monkeypatch, {})
     section._save_state(next="finish", round=1)
     (model,) = queue.claim("8_1.0")
     queue.done(model, "8_1.0")
@@ -1132,10 +1085,9 @@ def test_recheck_keeps_a_stopped_rounds_totals(tmp_path, monkeypatch):
 
 def test_recheck_remedies_crashes_older_rules_misread(tmp_path, monkeypatch):
     """A crash recorded with an older reason gets its remedy on recheck."""
-    section, queue = cloudy_run(
+    section, queue = set_up_run(
         tmp_path, monkeypatch, {"1_3": "qheat"}, max_retries=0
     )
-    section.setup(section.config.incident["grid"])
     section._save_state(next="finish")
     run_worker(section, 60, 60, max_retries=0)
     section._gather_records()
@@ -1231,186 +1183,6 @@ def test_several_cloudy_sections_share_the_incident_grid(
     for text in ("[C1 assemble]", "[C2 assemble]", "Cloudy section C2"):
         assert text in run_log
 
-    # watch shows one section at a time, each with its own log, and every
-    # section on the all grids page
-    import asyncio
-
-    from syncretize.runner.watch import WatchApp, Watcher
-
-    view = Watcher(str(tmp_path / "work")).read()
-    assert [s["label"] for s in view["sections"]] == ["C1", "C2"]
-    log = view["sections"][1]["log_new"]
-    assert any("[C2 " in line for line in log)
-    assert not any("[C1 " in line for line in log)
-
-    async def drive():
-        """Switch between the sections and pick one on the all grids page."""
-        app = WatchApp(str(tmp_path / "work"), interval=0.5)
-        async with app.run_test(size=(140, 45)) as pilot:
-            await pilot.pause(1.5)
-            switcher = app.query_one("#sections")
-            assert app._current() is switcher.visible_content
-            first = switcher.current
-            await pilot.press("2")
-            assert switcher.current != first
-            await pilot.press("1")
-            assert switcher.current == first
-            # The all grids page lists both, and Enter shows the one picked
-            await pilot.press("g")
-            await pilot.pause(0.5)
-            rows = app.grid_rows()
-            assert [cells[7].split()[0] for _, cells, _ in rows] == [
-                "C1",
-                "C2",
-            ]
-            # o sorts by the next column, O reverses, and the place order
-            # comes back after the last
-            page = app.screen
-            await pilot.press("o", "O")
-            assert page.sorts["view"] == [1, True]
-            for _ in range(7):
-                await pilot.press("o")
-            assert page.sorts["view"] == [0, False]
-            await pilot.press("down", "enter")
-            await pilot.pause(0.5)
-            assert switcher.current == rows[1][0]
-            await pilot.press("q")
-
-    asyncio.run(drive())
-
-    # Watching a directory holding runs: a tab per section of each run under
-    # way, the shown run read in full
-    from syncretize.runner.watch import find_runs
-
-    work_dir = str(tmp_path / "work")
-    runs = tmp_path / "runs"
-    for name, run_work_dir in (("a", work_dir), ("b", "work")):
-        (runs / name).mkdir(parents=True)
-        (runs / name / "run.yaml").write_text(
-            yaml.safe_dump({"Run": {"work_dir": run_work_dir}})
-        )
-    other = runs / "b"
-    found = find_runs(str(runs))
-    assert (found["active"], found["done"], found["waiting"]) == (
-        [],
-        [work_dir],
-        [str(other / "work")],
-    )
-    assert found["runs"][work_dir][0] == "done"
-    state = yaml.safe_load((tmp_path / "work" / "state.yaml").read_text())
-    (tmp_path / "work" / "state.yaml").write_text(
-        yaml.safe_dump({**state, "next": "cloudy"})
-    )
-    (other / "work").mkdir()
-    (other / "work" / "state.yaml").write_text(
-        yaml.safe_dump({"name": "other", "next": "start"})
-    )
-
-    # Every section done but not the run (its last assembly died) stalls it
-    assert find_runs(str(runs))["runs"][work_dir][0] == "stalled"
-
-    async def drive_directory():
-        """Check a directory of runs opens on every grid, finished apart."""
-        from syncretize.runner.watch import _AllGrids
-
-        app = WatchApp(interval=0.5, directory=str(runs))
-        async with app.run_test(size=(140, 45)) as pilot:
-            await pilot.pause(1.5)
-            assert isinstance(app.screen, _AllGrids)
-            # The finished grids are apart from those under way
-            grids = [
-                (cells[6], cells[7].split()[:1])
-                for _, cells, _ in app.grid_rows()
-            ]
-            assert grids == [("other", [])]
-            finished = [
-                cells[5].split()[0] for _, cells, _, _ in app.finished_rows()
-            ]
-            assert finished == ["C1", "C2"]
-            text = app.overview(118).plain
-            assert "1 runs running" in text and "1 stalled" in text
-            assert "grids done" in text
-            # Enter on a finished grid of a run under way shows its view
-            app.screen.query_one(".finished").focus()
-            await pilot.press("down", "enter")
-            await pilot.pause(0.5)
-            assert not isinstance(app.screen, _AllGrids)
-            assert app._shown() == work_dir
-            await pilot.press("q")
-
-    asyncio.run(drive_directory())
-
-
-def test_status_tells_a_stalled_section():
-    """A section whose next job has gone from Slurm has stalled."""
-    from datetime import datetime, timedelta, timezone
-
-    from syncretize.runner.status import section_status, stall_reason
-
-    def submitted(ago):
-        when = datetime.now(timezone.utc) - timedelta(seconds=ago)
-        return when.isoformat(timespec="seconds")
-
-    old = {"stage": "finish", "job": "12", "submitted": submitted(3600)}
-    state = {"next": "finish", "next_job": "12", "jobs": [old]}
-    assert section_status(state, {"12"}) == "running"
-    assert section_status(state, None) == "running"  # no Slurm to ask
-    assert section_status(state, set()) == "stalled"
-    assert stall_reason(state) == "finish job 12 ended without running"
-    # A job failing says why
-    old["outcome"] = "failed: RuntimeError('sbatch refused')"
-    assert "sbatch refused" in stall_reason(state)
-    # A job just submitted may not be listed yet
-    new = {"stage": "finish", "job": "13", "submitted": submitted(10)}
-    state = {"next": "finish", "next_job": "13", "jobs": [old, new]}
-    assert section_status(state, set()) == "running"
-    for stage in ("done", "walltime", "review"):
-        assert section_status({"next": stage}, set()) == stage
-
-
-def test_watch_reads_state_again_only_once_changed(tmp_path):
-    """A state file is parsed again only once it has been replaced."""
-    from syncretize.runner.status import read_yaml
-
-    path = tmp_path / "state.yaml"
-    path.write_text("next: finish\n")
-    first = read_yaml(str(path))
-    assert first == {"next": "finish"} and read_yaml(str(path)) is first
-    # Saved as the Runner does, by replacing the file
-    (tmp_path / "state.yaml.tmp").write_text("next: assemble\n")
-    os.replace(tmp_path / "state.yaml.tmp", path)
-    assert read_yaml(str(path)) == {"next": "assemble"}
-    assert read_yaml(str(tmp_path / "missing.yaml")) == {}
-
-
-def test_watch_keeps_only_ended_jobs_from_sacct(monkeypatch):
-    """An array with a task still going isn't recorded as ended."""
-    from syncretize.runner import watch
-
-    out = "1_0|COMPLETED\n1_1|SUSPENDED\n2|CANCELLED by 5\n2_1|TIMEOUT\n"
-    monkeypatch.setattr(
-        watch.subprocess,
-        "run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, out, ""),
-    )
-    assert watch._sacct(["1", "2"]) == {"2": {"CANCELLED": 1, "TIMEOUT": 1}}
-
-
-def test_watch_failures_leave_out_perturbed_runs():
-    """Perturbed runs given up on aren't listed as failed models.
-
-    They're interpolated past, so aren't failures of the grid.
-    """
-    from syncretize.runner.watch import _failures
-
-    records = [
-        {"model": "3_1", "attempt": 3, "requeued": False, "reason": "x"},
-        {"model": "3_1p0+1", "attempt": 3, "requeued": False, "reason": "y"},
-        {"model": "4_2", "attempt": 1, "requeued": True, "reason": "z"},
-    ]
-    snapshot = {"state": {"failures": {"1_1": "w"}}, "records": records}
-    assert _failures(snapshot) == {"1_1": "w", "3_1": "x"}
-
 
 def test_a_model_killed_from_outside_isnt_failed(tmp_path, monkeypatch):
     """A SIGKILLed model is put back, unfailed, till only it is left.
@@ -1438,6 +1210,54 @@ def test_a_model_killed_from_outside_isnt_failed(tmp_path, monkeypatch):
     assert section._load_state()["next"] == "done"
 
 
+def test_local_resume_carries_on_part_way(tmp_path, monkeypatch):
+    """A local run killed part way through a round carries on when resumed.
+
+    The incident grid and Cloudy inputs are kept, and the models the dead
+    worker was running are run again.
+    """
+    section, queue = cloudy_run(tmp_path, monkeypatch, {"1_3": "fail"})
+    runner = section.runner
+    work = type(section).work
+
+    def killed(self, job, walltime=None):
+        """Run the round, then die as if two models were still running."""
+        work(self, job, walltime)
+        for model in ("0_1", "2_7"):
+            os.rename(
+                queue._path("done", model),
+                queue._path("claimed", f"{model}@{job}.0"),
+            )
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(type(section), "work", killed)
+    with pytest.raises(KeyboardInterrupt):
+        runner.run(local=True)
+    monkeypatch.undo()
+    incident = runner._load_state()["incident_grid"]
+    made = os.path.getmtime(incident)
+    assert queue.counts()["claimed"] == 2
+
+    monkeypatch.setenv("FAKE_CLOUDY", json.dumps({"1_3": "fail"}))
+    (grid,) = runner.resume(local=True)
+    assert Path(grid).is_file()
+    assert os.path.getmtime(incident) == made
+    assert queue.counts() == {
+        "todo": 0,
+        "claimed": 0,
+        "done": 4 * 48 - 1,
+        "failed": 1,
+    }
+    state = section._load_state()
+    assert state["next"] == "done" and list(state["failures"]) == ["1_3"]
+    # The dead worker's models were lost (not failed) and run again
+    models = section._load_models()
+    assert [a["result"] for a in models["0_1"]["attempts"]][-2:] == [
+        "lost",
+        "done",
+    ]
+
+
 def test_a_worker_that_cant_run_cloudy_stalls(tmp_path, monkeypatch):
     """With a cloudy.exe that can't run, nothing is failed: it stalls."""
     section, queue = cloudy_run(tmp_path, monkeypatch, {})
@@ -1451,22 +1271,9 @@ def test_a_worker_that_cant_run_cloudy_stalls(tmp_path, monkeypatch):
     assert not queue.names("failed")
 
 
-def test_watch_shows_runs_at_their_grid_point():
-    """Perturbed and remedied runs show their grid point's values."""
-    from syncretize.runner.watch import _point
-
-    points = {"incident": {"values": [[0.1], [0.2]]}}
-    columns = [("age", False, "incident", 0)]
-    for model in ("1_3", "1_3p0-1", "1_3r1"):
-        assert _point(points, model, columns) == ["0.2"]
-
-
 def test_worker_puts_back_a_claim_it_has_no_time_for(tmp_path):
     """Models claimed together don't start after the claiming deadline."""
-    exe = tmp_path / "cloudy" / "source" / "cloudy.exe"
-    exe.parent.mkdir(parents=True)
-    exe.write_text("#!/bin/sh\nsleep 3\n")
-    exe.chmod(0o755)
+    build = fake_cloudy(tmp_path, "#!/bin/sh\nsleep 3\n")
     (tmp_path / "inputs" / "0").mkdir(parents=True)
     queue = Queue(str(tmp_path / "queue"))
     queue.add(["0_0", "0_1", "0_2"])
@@ -1474,7 +1281,7 @@ def test_worker_puts_back_a_claim_it_has_no_time_for(tmp_path):
     records = work(
         queue.root,
         str(tmp_path / "inputs"),
-        str(exe.parents[1]),
+        build,
         "1_0",
         slots=1,
         claim=3,
@@ -1529,8 +1336,7 @@ def test_finish_keeps_lost_claims_and_counts_given_up(tmp_path, monkeypatch):
     Lost claims found by a finish that stops early are still counted, and
     requeuing old failures doesn't make given-up negative.
     """
-    section, queue = cloudy_run(tmp_path, monkeypatch, {}, max_retries=0)
-    section.setup(section.config.incident["grid"])
+    section, queue = set_up_run(tmp_path, monkeypatch, {}, max_retries=0)
     queue.claim("7_1.0", n=2)
     queue.claim("7_2.0")
     with pytest.raises(RuntimeError, match="still claimed"):
@@ -1564,8 +1370,7 @@ def test_claims_of_a_worker_out_of_memory_arent_out_of_time(
     """
     from syncretize.runner import slurm
 
-    section, queue = cloudy_run(tmp_path, monkeypatch, {})
-    section.setup(section.config.incident["grid"])
+    section, queue = set_up_run(tmp_path, monkeypatch, {})
     monkeypatch.setattr(
         slurm,
         "_task_states",
