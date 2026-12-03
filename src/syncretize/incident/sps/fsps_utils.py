@@ -1,10 +1,12 @@
 """Configuration helpers for YAML-driven FSPS IMF grids."""
 
+import os
 import re
 
 import numpy as np
 
 from syncretize.parser import load_params
+from syncretize.provenance import _git
 
 #: The name of each IMF parameter, by position, for each number of entries
 PARAMETER_NAMES = {
@@ -28,6 +30,22 @@ FSPS_VERSIONS = {"3.2": "0.4.7", "4.0": "0.5.0"}
 
 #: Where to find how to build FSPS for a given version and set of libraries
 FSPS_README = "src/syncretize/incident/sps/fsps/README.md"
+
+
+def sps_home():
+    """Where FSPS's data come from, for the grid's Model attributes.
+
+    FSPS reads its isochrones and spectra in Fortran, which the record of
+    source data files (provenance.SourceData) can't see, so the grid
+    records $SPS_HOME and its git commit instead.
+
+    Returns:
+        dict
+            "sps_home" and "sps_home_commit" ("" when not known).
+    """
+    home = os.environ.get("SPS_HOME", "")
+    commit = _git(home, "rev-parse", "HEAD") if home else None
+    return {"sps_home": home, "sps_home_commit": (commit or "").strip()}
 
 
 def check_fsps_model(model):
