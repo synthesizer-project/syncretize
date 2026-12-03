@@ -19,7 +19,8 @@ from numpy.typing import NDArray
 from relagn import relagn
 from scipy.optimize import brentq
 from synthesizer.exceptions import InconsistentParameter
-from unyt import Angstrom, Hz, Msun, dimensionless, erg, s
+from unyt import Angstrom, Hz, dimensionless, erg, s
+from unyt.unit_symbols import Msun
 
 from syncretize.incident.blackholes.relagn_utils import read_parameters
 from syncretize.incident.builder import GridSpec, Output, build_grid
@@ -249,10 +250,7 @@ def setup(config_file, input_dir=None):
         log_on_read["cosine_inclinations"] = False
 
     # define axes dictionary which is saved to the HDF5 file
-    axes = {
-        name: (v * axes_units[name]).to(axes_units[name])
-        for name, v in axes_values.items()
-    }
+    axes = {name: v * axes_units[name] for name, v in axes_values.items()}
 
     # initialise default model, to get wavelength grid
     lam = relagn().wave_grid[::-1] * Angstrom

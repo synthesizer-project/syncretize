@@ -16,7 +16,8 @@ import sys
 
 import numpy as np
 from synthesizer.utils.integrate import trapezoid
-from unyt import Angstrom, Hz, Msun, c, dimensionless, erg, s
+from unyt import Angstrom, Hz, c, dimensionless, erg, s
+from unyt.unit_symbols import Msun
 
 from syncretize.incident.blackholes.relagn_utils import read_parameters
 from syncretize.incident.builder import GridSpec, Output, build_grid
