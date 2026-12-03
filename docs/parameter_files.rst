@@ -312,22 +312,24 @@ next to the grid, as ``<grid-dir>/<grid_name>_example.png``.
    * - ``Constants.n_a_int``
      - Optional (default 500): the number of log-spaced grain radii the size
        distribution is integrated over, per material.
-   * - Axes ``a``, ``sigma``
-     - ``lognormal``: the mass-median radius (micron) and the width in ln a.
-       The lognormal is defined in number, so its μ is
-       ln(a / 1 micron) − 3σ\ :sup:`2`. Cells with (to double precision)
-       none of their mass in the optical table are empty (NaN).
-   * - Axes ``a_min``, ``a_max``
-     - ``powerlaw``: the radius cut-offs (micron). Cells with ``a_min`` ≥
-       ``a_max`` are empty (NaN). For size bins, give the lower bin edges as
-       ``a_min`` and the upper ones as ``a_max``, so every bin is a grid node.
+   * - Axes ``grain_size``, ``grain_size_sigma``
+     - ``lognormal``: the mass-median radius a\ :sub:`m` (micron) and the
+       width σ in ln a. The lognormal is defined in number, so its μ is
+       ln(a\ :sub:`m` / 1 micron) − 3σ\ :sup:`2`. Cells with (to double
+       precision) none of their mass in the optical table are empty (NaN).
+   * - Axes ``grain_size_min``, ``grain_size_max``
+     - ``powerlaw``: the radius cut-offs (micron). Cells with
+       ``grain_size_min`` ≥ ``grain_size_max`` are empty (NaN). For size
+       bins, give the lower bin edges as ``grain_size_min`` and the upper ones
+       as ``grain_size_max``, so every bin is a grid node.
 
 Radius axes are interpolated in log by Synthesizer. A size distribution
 partly outside the optical table's radii (silicate and graphite:
 0.001–10 micron; PAHs: 3.548×10\ :sup:`-4`–0.01 micron) is cut off there and
 the rest rescaled to one gram. The grid records how much was cut off:
-``untruncated_mass_fraction`` for lognormal grids, and ``integrated_a_min``
-and ``integrated_a_max`` for power-law grids. ``Sampling`` is not used.
+``untruncated_mass_fraction`` for lognormal grids, and
+``integrated_grain_size_min`` and ``integrated_grain_size_max`` for power-law
+grids. ``Sampling`` is not used.
 
 Cloudy parameter files
 ----------------------

@@ -9,10 +9,10 @@ Constants:
     silicate: 3.5
     graphite: 2.24
 Axes:
-  - name: a
+  - name: grain_size
     type: values
     values: [0.01, 0.1]
-  - name: sigma
+  - name: grain_size_sigma
     type: values
     values: [0.75]
 Sampling:

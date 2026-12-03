@@ -17,7 +17,7 @@
 # Which model to make
 Model:
   grid_name: dust_extcurve_draine_li_graphite_silicate_lognormal  # Name of the grid; it is written to <grid-dir>/<grid_name>.hdf5.
-  shape: lognormal                # Size distribution. Options: lognormal (axes a and sigma) or powerlaw (axes a_min and a_max, needs Constants.power).
+  shape: lognormal                # Size distribution. Options: lognormal (axes grain_size and grain_size_sigma) or powerlaw (axes grain_size_min and grain_size_max, needs Constants.power).
   materials: [silicate, graphite] # Materials of one family. Options: [silicate, graphite] (any of them) or [pah_ionised, pah_neutral] (any of them); the two families' tables cover different radii and wavelengths.
 
 # Fixed parameters
@@ -25,34 +25,37 @@ Constants:
   densities:                      # (Required) Density in g cm^-3 of every material in Model.materials, and no others. The released grids use silicate 3.5, graphite, pah_ionised and pah_neutral 2.24.
     silicate: 3.5
     graphite: 2.24
-  # power: -3.5                   # powerlaw only (required): dn/da propto a^power on [a_min, a_max]. -3.5 is MRN.
+  # power: -3.5                   # powerlaw only (required): dn/da propto a^power on [grain_size_min, grain_size_max]. -3.5 is MRN.
   n_a_int: 500                    # (Optional, default 500) Log-spaced grain-radius integration points per material.
 
-# Grid axes: (a, sigma) for lognormal, (a_min, a_max) for powerlaw, in that
-# order. Radii are in micron and interpolated in log by synthesizer.
+# Grid axes: (grain_size, grain_size_sigma) for lognormal, (grain_size_min,
+# grain_size_max) for powerlaw, in that order. Radii are in micron and
+# interpolated in log by synthesizer.
 #
 # The lognormal is defined in number,
 #   n(a) = M0 / (sqrt(2 pi) sigma a) exp(-(ln a - mu)^2 / (2 sigma^2)),
-# and a is its mass-median radius, so mu = ln(a / 1 micron) - 3 sigma^2.
+# with sigma = grain_size_sigma, and grain_size is its mass-median radius a_m,
+# so mu = ln(a_m / 1 micron) - 3 sigma^2.
 #
-# Power-law cells with a_min >= a_max, or whose range misses the optical
-# table, and lognormal cells with (to double precision) none of their mass in
-# the table are empty (NaN). A size distribution partly outside the table's radii
-# (silicate, graphite: 0.001 - 10 micron; PAHs: 3.548e-4 - 0.01 micron) is
-# cut off there and the rest rescaled to one gram; the grid stores how much
-# was cut off (untruncated_mass_fraction, or integrated_a_min/max).
+# Power-law cells with grain_size_min >= grain_size_max, or whose range misses
+# the optical table, and lognormal cells with (to double precision) none of
+# their mass in the table are empty (NaN). A size distribution partly outside
+# the table's radii (silicate, graphite: 0.001 - 10 micron; PAHs:
+# 3.548e-4 - 0.01 micron) is cut off there and the rest rescaled to one gram;
+# the grid stores how much was cut off (untruncated_mass_fraction, or
+# integrated_grain_size_min/max).
 Axes:
-  - name: a              # Mass-median grain radius of the lognormal (micron).
+  - name: grain_size       # Mass-median grain radius of the lognormal (micron).
     type: values         # How the axis is sampled. Options: values (an explicit list), linear-range or log-range (give min, max and n instead of values; both limits included).
     values: [0.01, 0.1]  # The axis values, strictly increasing and positive.
-  - name: sigma          # Width of the lognormal in ln(a).
+  - name: grain_size_sigma # Width of the lognormal in ln(a).
     type: values         # How the axis is sampled. Options: values (an explicit list), linear-range or log-range (give min, max and n instead of values; both limits included).
     values: [0.75]       # The axis values, strictly increasing and positive.
   # For shape powerlaw use these two axes instead:
-  # - name: a_min        # Lower radius cut-off of the power law (micron).
+  # - name: grain_size_min  # Lower radius cut-off of the power law (micron).
   #   type: values
   #   values: [0.005, 0.01, 0.03, 0.1]
-  # - name: a_max        # Upper radius cut-off of the power law (micron).
+  # - name: grain_size_max  # Upper radius cut-off of the power law (micron).
   #   type: values
   #   values: [0.25, 1.0, 10.0]
 

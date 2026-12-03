@@ -9,10 +9,10 @@ Constants:
     graphite: 2.24
   power: -3.5
 Axes:
-  - name: a_min
+  - name: grain_size_min
     type: values
     values: [0.005, 0.01, 0.03, 0.1]
-  - name: a_max
+  - name: grain_size_max
     type: values
     values: [0.25, 1.0, 10.0]
 Sampling:

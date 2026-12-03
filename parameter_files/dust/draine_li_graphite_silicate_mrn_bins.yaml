@@ -1,6 +1,6 @@
 # MRN silicate/graphite on size bins with edges 0.005, 0.01, 0.02, 0.05,
-# 0.1, 0.25 micron: a_min holds the lower and a_max the upper edges, so every
-# bin (and every range of adjacent bins) is a grid node.
+# 0.1, 0.25 micron: grain_size_min holds the lower and grain_size_max the
+# upper edges, so every bin (and every range of adjacent bins) is a grid node.
 Model:
   grid_name: dust_extcurve_draine_li_graphite_silicate_mrn_bins
   shape: powerlaw
@@ -11,10 +11,10 @@ Constants:
     graphite: 2.24
   power: -3.5
 Axes:
-  - name: a_min
+  - name: grain_size_min
     type: values
     values: [0.005, 0.01, 0.02, 0.05, 0.1]
-  - name: a_max
+  - name: grain_size_max
     type: values
     values: [0.01, 0.02, 0.05, 0.1, 0.25]
 Sampling:
