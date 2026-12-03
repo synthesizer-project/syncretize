@@ -9,7 +9,8 @@ Example:
 """
 
 import fsps
-from unyt import Hz, Msun, angstrom, dimensionless, erg, s, yr
+from unyt import Hz, angstrom, dimensionless, erg, s, yr
+from unyt.unit_symbols import Msun
 
 from syncretize.incident.builder import GridSpec, Output, build_grid
 from syncretize.incident.sps.fsps.generate_incident_grid import (
