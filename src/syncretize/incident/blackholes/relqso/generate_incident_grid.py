@@ -15,7 +15,8 @@ installed.
 import sys
 
 import numpy as np
-from unyt import Angstrom, Hz, Msun, dimensionless, erg, s
+from unyt import Angstrom, Hz, dimensionless, erg, s
+from unyt.unit_symbols import Msun
 
 from syncretize.grid_io import GridFile
 from syncretize.parser import Parser, load_params
@@ -91,7 +92,7 @@ if __name__ == "__main__":
     spin = np.array(parameters["spins"])
 
     # check whether isotropic or not
-    if isinstance(parameters["cosine_inclinations"], float):
+    if np.isscalar(parameters["cosine_inclinations"]):
         cosine_inclination = parameters["cosine_inclinations"]
         axes_names.remove("cosine_inclinations")
         isotropic = True

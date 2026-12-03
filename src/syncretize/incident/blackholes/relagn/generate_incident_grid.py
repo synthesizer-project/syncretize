@@ -22,7 +22,8 @@ from numpy.typing import NDArray
 from relagn import relagn
 from scipy.optimize import brentq
 from synthesizer.exceptions import InconsistentParameter
-from unyt import Angstrom, Hz, Msun, dimensionless, erg, s
+from unyt import Angstrom, Hz, dimensionless, erg, s
+from unyt.unit_symbols import Msun
 
 from syncretize.grid_io import GridFile
 from syncretize.parser import Parser, load_params
