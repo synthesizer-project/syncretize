@@ -2,8 +2,10 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 
 from syncretize.cloudy.utils import get_cloudy_params, resolve_param_file
+from syncretize.incident.blackholes.relagn_utils import read_parameters
 from syncretize.parser import Parser, get_choice, load_params
 
 
@@ -177,3 +179,77 @@ def test_load_params_sobol(tmp_path):
 
     with pytest.raises(ValueError, match="can't use Sobol"):
         load_params(path, axis_names=["mass", "spin"])
+
+
+@pytest.mark.parametrize(
+    "name, isotropic", [("relqso-isotropic", True), ("relqso", False)]
+)
+def test_relagn_read_parameters(name, isotropic):
+    path = (
+        Path(__file__).parents[1]
+        / f"parameter_files/incident/blackholes/relqso/{name}.yaml"
+    )
+    grid_name, parameters, axes_values, cos_inc, iso = read_parameters(
+        path, ["spins"]
+    )
+
+    assert iso is isotropic
+    assert list(axes_values) == ["masses", "accretion_rates_eddington"]
+    assert np.allclose(
+        np.log10(axes_values["masses"]), parameters["log10masses"]
+    )
+    if isotropic:
+        assert cos_inc == 0.5
+    else:
+        assert isinstance(cos_inc, np.ndarray) and cos_inc.size > 1
+
+
+def test_relagn_read_parameters_integer_inclination(tmp_path):
+    """An integer cosine inclination is a constant, as a float one is."""
+    path = tmp_path / "relqso-face-on.yaml"
+    path.write_text(
+        "Model:\n  grid_name: face-on\n"
+        "Constants:\n  cosine_inclinations: 1\n"
+        "Axes:\n"
+        "  - {name: log10masses, type: values, values: [6.0, 8.0]}\n"
+        "  - {name: log10accretion_rates_eddington, type: values,"
+        " values: [-1.0]}\n"
+        "  - {name: spins, type: values, values: [0.0]}\n"
+        "Sampling:\n"
+    )
+    _, _, axes_values, cos_inc, iso = read_parameters(path, ["spins"])
+    assert iso is True and cos_inc == 1.0
+    assert "cosine_inclinations" not in axes_values
+
+
+@pytest.mark.parametrize("model", ["qsosed", "relqso", "relagn"])
+def test_blackhole_masses_are_stored_in_msun(model, monkeypatch):
+    """The mass axis is in solar masses, not the Sun's mass in kg."""
+    import sys
+    import types
+    from importlib import import_module
+
+    # The grid's setup only asks relagn for its wavelengths, so a stand-in
+    # does (relagn itself needs xspec)
+    class Model:
+        wave_grid = np.geomspace(1.0, 1e5, 10)
+
+    stub = types.ModuleType("relagn")
+    stub.relagn = stub.relqso = Model
+    monkeypatch.setitem(sys.modules, "relagn", stub)
+    name = f"syncretize.incident.blackholes.{model}.generate_incident_grid"
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    script = import_module(name)
+
+    config = (
+        Path(__file__).parents[1]
+        / f"parameter_files/incident/blackholes/{model}/{model}.yaml"
+    )
+    masses = script.setup(str(config)).axes["masses"]
+    assert str(masses.units) == "Msun"
+    log10masses = next(
+        axis["values"]
+        for axis in yaml.safe_load(config.read_text())["Axes"]
+        if axis["name"] == "log10masses"
+    )
+    assert np.allclose(np.log10(masses.value), log10masses)

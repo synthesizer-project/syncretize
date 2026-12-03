@@ -12,9 +12,6 @@ This also requires that xspec (https://heasarc.gsfc.nasa.gov/xanadu/xspec/) is
 installed.
 """
 
-import itertools
-from multiprocessing import Pool
-
 import numpy as np
 from numpy.typing import NDArray
 
@@ -22,10 +19,12 @@ from numpy.typing import NDArray
 from relagn import relagn
 from scipy.optimize import brentq
 from synthesizer.exceptions import InconsistentParameter
-from unyt import Angstrom, Hz, Msun, dimensionless, erg, s
+from unyt import Angstrom, Hz, dimensionless, erg, s
+from unyt.unit_symbols import Msun
 
-from syncretize.grid_io import GridFile
-from syncretize.parser import Parser, load_params
+from syncretize.incident.blackholes.relagn_utils import read_parameters
+from syncretize.incident.builder import GridSpec, Output, build_grid
+from syncretize.parser import Parser
 
 
 def rename_dictionary_key(
@@ -140,7 +139,6 @@ def compute_single_spectrum(
     Returns:
         lnu (NDArray): The computed SED in wavelength order.
     """
-    # Re-instantiate the physics object inside the worker process
     dagn = relagn(
         a=spin,
         cos_inc=cos_inc,
@@ -155,17 +153,19 @@ def compute_single_spectrum(
     return lnu[::-1]
 
 
-if __name__ == "__main__":
-    """
-    Create incident AGN spectra assuming the RELAGN model.
-    """
+def setup(config_file, input_dir=None):
+    """Read the config and describe the grid (see syncretize.incident.builder).
 
-    axes_names = [
-        "masses",
-        "accretion_rates_eddington",
-        "spins",
-        "cosine_inclinations",
-    ]
+    Args:
+        config_file (str)
+            The parameter file.
+        input_dir (str)
+            Unused; the model needs no source data.
+
+    Returns:
+        GridSpec
+            The grid, with one point per combination of the axes.
+    """
 
     axes_descriptions = {
         "masses": "blackhole mass",
@@ -198,37 +198,8 @@ if __name__ == "__main__":
     cosine_inclination_range = [0.09, 1.0]
     spin_range = [0.0, 0.998]
 
-    # Set up the command line arguments
-    parser = Parser(description="RELAGN AGN model creation.")
-
-    # parameter file to use
-    parser.add_argument("--config-file", type=str, required=True)
-
-    # number of processes to use
-    parser.add_argument("--num-procs", type=int, default=8)
-
-    # get the arguments
-    args = parser.parse_args()
-
-    # open the config file and extract parameters
-    config = load_params(
-        args.config_file,
-        model_keys=["grid_name"],
-        constant_keys=["cosine_inclinations"],
-        axis_names=[
-            "log10masses",
-            "log10accretion_rates_eddington",
-            "spins",
-            "radiative_efficiencies",
-            "cosine_inclinations",
-        ],
-    )
-    parameters = {**config.constants, **config.axes}
-
-    model_name = config.model["grid_name"]
-    mass = 10 ** np.array(parameters["log10masses"])
-    accretion_rate_eddington = 10 ** np.array(
-        parameters["log10accretion_rates_eddington"]
+    model_name, parameters, axes_values, cosine_inclination, isotropic = (
+        read_parameters(config_file, ["spins", "radiative_efficiencies"])
     )
 
     if "spins" in parameters and "radiative_efficiencies" in parameters:
@@ -246,19 +217,8 @@ if __name__ == "__main__":
         else:
             rad_efficiencies = np.array(parameters["radiative_efficiencies"])
             spin = np.array([invert_spin(eta) for eta in rad_efficiencies])
-            print(f"spin={spin} for rad_efficiencies={rad_efficiencies}")
     else:
         spin = np.array(parameters["spins"])
-
-    # check whether isotropic or not
-    cos_inc_param = parameters["cosine_inclinations"]
-    if np.isscalar(cos_inc_param):
-        cosine_inclination = float(cos_inc_param)
-        axes_names.remove("cosine_inclinations")
-        isotropic = True
-    else:
-        cosine_inclination = np.array(cos_inc_param)
-        isotropic = False
 
     # Check if parameters within range
     if np.any(spin < spin_range[0]) or np.any(spin > spin_range[1]):
@@ -284,59 +244,16 @@ if __name__ == "__main__":
         "family": "relagn",
     }
 
-    # Define the grid filename and path
-    out_filename = f"{args.grid_dir}/{model_name}.hdf5"
-
-    axes_values = {
-        "masses": mass,
-        "accretion_rates_eddington": accretion_rate_eddington,
-        "spins": spin,
-    }
-
+    axes_values["spins"] = spin
     if not isotropic:
-        axes_values["cosine_inclinations"] = np.array(cosine_inclination)
+        axes_values["cosine_inclinations"] = cosine_inclination
+        log_on_read["cosine_inclinations"] = False
 
     # define axes dictionary which is saved to the HDF5 file
-    axes = {}
-    for axis_name in axes_names:
-        axes[axis_name] = axes_values[axis_name] * axes_units[axis_name]
-        axes[axis_name] = axes[axis_name].to(axes_units[axis_name])
-
-    print(axes_values)
-    print(axes)
+    axes = {name: v * axes_units[name] for name, v in axes_values.items()}
 
     # initialise default model, to get wavelength grid
-    dagn = relagn()
-    lam = dagn.wave_grid[::-1] * Angstrom
-
-    iterables = [values for values in axes_values.values()]
-    grid_shape = tuple(len(x) for x in iterables if len(x) > 1)
-
-    # Generate all combinations of arguments (Flattening the loops)
-    if isotropic:
-        # When isotropic, add the scalar cosine_inclination to
-        # each parameter tuple
-        param_grid = [
-            (*params, cosine_inclination)
-            for params in itertools.product(*iterables)
-        ]
-    else:
-        param_grid = list(itertools.product(*iterables))
-
-    print("Starting RELAGN SED calculations...")
-    with Pool(processes=args.num_procs) as pool:
-        # starmap unpacks the tuple arguments for us: func(*args)
-        results = pool.starmap(compute_single_spectrum, param_grid)
-
-    # Reshape results into the final grid shape
-    final_shape = grid_shape + (len(lam),)
-    spec = np.array(results).reshape(final_shape)
-
-    # Create the GridFile ready to take outputs
-    out_grid = GridFile(out_filename, param_file=args.config_file)
-
-    if not isotropic:
-        log_on_read["cosine_inclinations"] = False
+    lam = relagn().wave_grid[::-1] * Angstrom
 
     if "spins" not in parameters:
         if np.atleast_1d(rad_efficiencies).size > 1:
@@ -353,17 +270,61 @@ if __name__ == "__main__":
         else:
             del axes["spins"]
 
-    # Write everything out thats common to all models
-    out_grid.write_grid_common(
+    return GridSpec(
+        grid_name=model_name,
         model=model,
         axes=axes,
         descriptions=axes_descriptions,
         wavelength=lam,
+        outputs={"incident": Output(units=erg / s / Hz)},
+        point_axes=tuple(axes),
         log_on_read=log_on_read,
-        spectra={"incident": spec * erg / s / Hz},
         weight="None",
+        data={
+            "axes_values": axes_values,
+            "cosine_inclination": cosine_inclination,
+        },
     )
 
-    # Include the specific ionising photon luminosity
-    print("Calculating and saving specific ionising luminosity")
-    out_grid.add_specific_ionising_lum()
+
+def generate_point(spec, index):
+    """Return the spectrum at one grid point."""
+    axes_values = spec.data["axes_values"]
+    # The radiative_efficiencies axis indexes the spins; with a single
+    # radiative efficiency there is no spin axis
+    spin_index = index.get("spins", index.get("radiative_efficiencies", 0))
+    if "cosine_inclinations" in index:
+        cos_inc = axes_values["cosine_inclinations"][
+            index["cosine_inclinations"]
+        ]
+    else:
+        cos_inc = spec.data["cosine_inclination"]
+    return {
+        "incident": compute_single_spectrum(
+            mass=axes_values["masses"][index["masses"]],
+            mdot=axes_values["accretion_rates_eddington"][
+                index["accretion_rates_eddington"]
+            ],
+            spin=axes_values["spins"][spin_index],
+            cos_inc=cos_inc,
+        )
+    }
+
+
+if __name__ == "__main__":
+    # Set up the command line arguments
+    parser = Parser(description="RELAGN AGN model creation.")
+
+    # parameter file to use
+    parser.add_argument("--config-file", type=str, required=True)
+
+    # get the arguments
+    args = parser.parse_args()
+
+    build_grid(
+        setup(args.config_file),
+        generate_point,
+        args.grid_dir,
+        param_file=args.config_file,
+        cores=args.cores,
+    )
