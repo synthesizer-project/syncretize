@@ -1,10 +1,13 @@
 Parameter files
 ===============
 
-Every grid is described by a YAML parameter file. There are two kinds:
+Every grid is described by a YAML parameter file. There are three kinds:
 
 * **incident parameter files**, one per run of an incident-model script, which
   choose the model variant and its axes;
+* **dust parameter files**, which choose the grain-size distribution and
+  materials of a grid of dust mass opacities, in the same format as incident
+  parameter files;
 * **Cloudy parameter files**, which set the photoionisation model used to
   reprocess an incident grid.
 
@@ -35,15 +38,16 @@ Parameter files are YAML. A few of its rules catch people out:
   booleans.
 * **Cloudy parameter files need exponents with a decimal point and a sign.**
   They are read with PyYAML's YAML 1.1 rules, so ``1.0e+6`` is a float but
-  ``1e6`` and ``1.0e6`` are *strings*. Incident parameter files read all
-  three as floats.
+  ``1e6`` and ``1.0e6`` are *strings*. Incident and dust parameter files
+  read ``1.0e+6``, ``1e6`` and ``1.0e6`` all as floats.
 * Lists can be written inline (``[1.0, 2.0]``) or one item per line
   (``- 1.0``).
 
 How a parameter file is stored
 ------------------------------
 
-The parameter file used to make an incident grid is stored in the grid's
+The parameter file used to make an incident or dust grid is stored in the
+grid's
 ``ParameterFile`` group:
 
 * every key is written as an attribute, and nested mappings (such as the
@@ -261,6 +265,69 @@ grid (``<grid-dir>/<grid_name>.hdf5``). Its parameters are axes, given as
    * - RELAGN (``relagn/generate_incident_grid_template.yaml``)
      - As QSOSED, plus exactly one of the axes ``spins`` or
        ``radiative_efficiencies`` (converted to spins).
+
+Dust parameter files
+--------------------
+
+``src/syncretize/dust/create_dustextcurve_draine_li.py`` makes grids of dust
+mass opacities (cm\ :sup:`2` per g of dust) from Draine's optical tables, read
+by Synthesizer's ``DraineLiGrainCurves``. Its parameter files have the same
+four sections as incident parameter files (see `Sections`_) and live in
+``parameter_files/dust/``, with the template
+``create_dustextcurve_draine_li_template.yaml``:
+
+.. code-block:: console
+
+   python src/syncretize/dust/create_dustextcurve_draine_li.py \
+       --config-file <params>.yaml --grid-dir <grid-dir> \
+       --input-dir <input-dir> [--download] [--plot-example] [--show-plot]
+
+As for the SPS scripts, the optical tables are read from
+``<input-dir>/draine_li``, and ``--download`` fetches any that are missing.
+``--plot-example`` saves a plot of the curves for an example dust mix
+next to the grid, as ``<grid-dir>/<grid_name>_example.png``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
+
+   * - Key
+     - Meaning
+   * - ``Model.shape``
+     - ``lognormal`` or ``powerlaw``: the grain-size distribution, which sets
+       the axes.
+   * - ``Model.materials``
+     - Materials of one family: any of ``silicate`` and ``graphite``, or any
+       of ``pah_ionised`` and ``pah_neutral``. The two families' optical
+       tables cover different radii and wavelengths, so they need separate
+       grids.
+   * - ``Constants.densities``
+     - Required: the density in g cm\ :sup:`-3` of every material in
+       ``Model.materials`` (and no others), e.g.
+       ``{silicate: 3.5, graphite: 2.24}``. The released grids use 3.5 for
+       silicate and 2.24 for the others.
+   * - ``Constants.power``
+     - ``powerlaw`` only, and required: dn/da ∝ a\ :sup:`power`. ``-3.5`` is
+       MRN.
+   * - ``Constants.n_a_int``
+     - Optional (default 500): the number of log-spaced grain radii the size
+       distribution is integrated over, per material.
+   * - Axes ``a``, ``sigma``
+     - ``lognormal``: the mass-median radius (micron) and the width in ln a.
+       The lognormal is defined in number, so its μ is
+       ln(a / 1 micron) − 3σ\ :sup:`2`. Cells with (to double precision)
+       none of their mass in the optical table are empty (NaN).
+   * - Axes ``a_min``, ``a_max``
+     - ``powerlaw``: the radius cut-offs (micron). Cells with ``a_min`` ≥
+       ``a_max`` are empty (NaN). For size bins, give the lower bin edges as
+       ``a_min`` and the upper ones as ``a_max``, so every bin is a grid node.
+
+Radius axes are interpolated in log by Synthesizer. A size distribution
+partly outside the optical table's radii (silicate and graphite:
+0.001–10 micron; PAHs: 3.548×10\ :sup:`-4`–0.01 micron) is cut off there and
+the rest rescaled to one gram. The grid records how much was cut off:
+``untruncated_mass_fraction`` for lognormal grids, and ``integrated_a_min``
+and ``integrated_a_max`` for power-law grids. ``Sampling`` is not used.
 
 Cloudy parameter files
 ----------------------

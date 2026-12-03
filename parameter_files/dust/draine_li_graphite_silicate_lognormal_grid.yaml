@@ -1,0 +1,22 @@
+# Opacity table for lognormal silicate/graphite populations, looked up at
+# kappa(lam; a, sigma).
+Model:
+  grid_name: dust_extcurve_draine_li_graphite_silicate_lognormal_grid
+  shape: lognormal
+  materials: [silicate, graphite]
+Constants:
+  densities:
+    silicate: 3.5
+    graphite: 2.24
+Axes:
+  - name: a
+    type: log-range
+    min: 0.001
+    max: 1.0
+    n: 31
+  - name: sigma
+    type: linear-range
+    min: 0.1
+    max: 1.5
+    n: 20
+Sampling:
