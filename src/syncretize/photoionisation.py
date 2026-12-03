@@ -58,7 +58,9 @@ def edge_wavelength(ion):
     return float((h * c / Ions.energy[ion]).to("Angstrom").value)
 
 
-#: Cloudy's (c23 and c25, default resolution) wavelength mesh below 1000 A
+#: Cloudy's wavelength mesh below 1000 A, as c23 and c25 make it at their
+#: default resolution; rebin_ionising uses it for every Cloudy version and
+#: resolution
 CLOUDY_MESH = Path(__file__).parent / "cloudy" / "cloudy_mesh.dat"
 
 

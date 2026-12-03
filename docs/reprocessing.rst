@@ -170,8 +170,10 @@ photon luminosity.
 Failures
 --------
 
-The collector treats a sufficiently large ``.emergent_elin`` file as a
-successful model. Failed models with readable output are marked ``1`` in the
+The collector treats a model as successful when Cloudy finished its
+calculation (its ``.out`` file ends with ``Cloudy ends: ...``) and wrote its
+line (and, for open geometries with spectra, ``.refl``) files, each at least
+100 bytes (see :doc:`runner`). Failed models with readable output are marked ``1`` in the
 ``failures`` dataset and their cells are NaN. Failed index pairs are also
 written to a ``.failures`` file for resubmission, including models missing
 ``.out``.

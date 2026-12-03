@@ -27,8 +27,8 @@ Run:
   environment: ""                # Shell lines run at the start of every job, e.g. "source software/env.sh". Default: none.
 
   slurm:                         # Slurm settings for every job (not used with --local)
-    partition: cosma8-serial     # Partition to submit to. Default: Slurm's default.
-    account: dp004               # Account to charge. Default: Slurm's default.
+    partition:                   # Partition to submit to, e.g. cosma8-serial. Default: Slurm's default.
+    account:                     # Account to charge, e.g. dp004. Default: Slurm's default.
 
   incident:                      # The incident job, which makes the whole incident grid
     cores: 1                     # Processes computing the grid's points. Only models with more than one point (FSPS, the black hole models) use more than one. Default: 1.

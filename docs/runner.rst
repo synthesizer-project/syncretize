@@ -28,9 +28,31 @@ Quick start
 
       python -m syncretize.runner run run.yaml --local
 
-The final grids are written to ``Run.grid_dir``. Leave out the ``Cloudy``
-section to make only the incident grid. ``syncretize`` takes the same
-commands, e.g. ``syncretize run run.yaml``.
+4. Watch it (see `Watching a run`_):
+
+   .. code-block:: console
+
+      syncretize watch run.yaml
+
+5. To stop it, cancel its jobs, which are all named
+   ``R<round>-<run name>-...`` (see `The work directory`_):
+
+   .. code-block:: console
+
+      squeue --me -h -o "%i %j" | awk '$2 ~ /^R[0-9]+-<run name>-/ {print $1}' | xargs scancel
+
+6. Carry on a stopped run from wherever it stopped (see
+   `Picking up a stopped run`_):
+
+   .. code-block:: console
+
+      python -m syncretize.runner resume run.yaml
+
+The final grids are written to ``Run.grid_dir`` as
+``<incident grid>_cloudy-<config>[-<extra_config>].hdf5``, beside the
+incident grid. Leave out the ``Cloudy`` section to make only the incident
+grid. ``syncretize`` takes the same commands, e.g.
+``syncretize run run.yaml``.
 
 The run config
 --------------
@@ -129,53 +151,68 @@ A Cloudy model counts as done when Cloudy finished its calculation (its
 (and ``.intrinsic_elin`` when the grid stores intrinsic lines, and ``.refl``
 for open geometries with spectra), each at least 100 bytes. Anything else
 crashed (a failed assertion, a crash on a signal such as a segfault, no
-output) and has failed.
-The workers and the assembly use this same check. Each run's record in
-``models.json`` says how it went (``outcome``): ``clean``, ``warnings``
-(Cloudy finished with warnings, e.g. grains above their sublimation
-temperature), ``unintended`` (Cloudy finished but stopped for an unintended
-reason, e.g. the zone limit) or ``crashed``, with why (``reason``). The
-final grid's ``quality`` dataset flags each point (see `Quality flags`_).
-A model that fails goes straight back in the queue, to run again in the same
-round, until it has failed ``1 + Run.cloudy.max_retries`` times; then it has
-failed. Cloudy is deterministic, so retries only help with failures outside
-it (``max_retries: 0`` saves the time otherwise). A model that couldn't be
-run at all (Cloudy couldn't be started, say its directory is missing, or it
-was killed from outside with ``SIGKILL``, e.g. out of memory) isn't a
-failure of its physics: it goes back in the queue without counting an
-attempt (``error`` in its record) and that worker loop stops. A worker whose
-Cloudy build is missing stops before claiming any. A round that runs no
-model at all (nothing done, failed or out of time) stalls the section rather
-than submit the same round again (see below).
+output) and has failed. The workers and the assembly use this same check.
 
-A worker stops claiming models ``Run.cloudy.margin`` before its time limit,
-or earlier once the time left is under 1.5 times its longest Cloudy run so
-far (so it doesn't start models that likely won't finish; models claimed
-together with ``Run.cloudy.claim`` go back unrun then too), and stops the
-Cloudy runs still going 2 minutes before its time limit. A model stopped
-like this hasn't failed: it goes back in the queue without counting an
-attempt, and the next round's time limit is ``Run.cloudy.walltime_growth``
-times longer, up to ``Run.cloudy.max_walltime`` (lowering
-``max_walltime`` and resuming lowers a limit already grown past it). A model
-whose worker died without stopping it (lost with its job, e.g. a node
-failure) is treated the same way by the finish job. Running out of time is
-never a failure: it means the run's time limits are too short. So once the
-limit can't grow and models still run out of time, the section stops
-(``next: walltime`` in its ``state.yaml``, shown in red by watch) with those
-models back in the queue; raise ``Run.cloudy.max_walltime`` and resume the
-run to carry on with a longer limit. The finish job starts as
-the round's workers end, but Slurm's accounting can lag behind, so it asks
-``sacct`` again for up to about 7 minutes before taking a worker as still
-running.
+Each run's record in ``models.json`` says how it went (``outcome``), with
+why (``reason``):
+
+- ``clean``;
+- ``warnings``: Cloudy finished with warnings, e.g. grains above their
+  sublimation temperature;
+- ``unintended``: Cloudy finished but stopped for an unintended reason,
+  e.g. the zone limit;
+- ``crashed``.
+
+The final grid's ``quality`` dataset flags each point (see
+`Quality flags`_).
+
+How a model that doesn't finish is handled:
+
+- **It failed.** It goes straight back in the queue, to run again in the
+  same round, until it has failed ``1 + Run.cloudy.max_retries`` times; then
+  it has failed. Cloudy is deterministic, so retries only help with failures
+  outside it (``max_retries: 0`` saves the time otherwise).
+- **It couldn't be run at all** (Cloudy couldn't be started, say its
+  directory is missing, or it was killed from outside with ``SIGKILL``, e.g.
+  out of memory). This isn't a failure of its physics: it goes back in the
+  queue without counting an attempt (``error`` in its record) and that
+  worker loop stops. A worker whose Cloudy build is missing stops before
+  claiming any.
+- **It ran out of time.** A worker stops claiming models
+  ``Run.cloudy.margin`` before its time limit, or earlier once the time left
+  is under 1.5 times its longest Cloudy run so far (so it doesn't start
+  models that likely won't finish; models claimed together with
+  ``Run.cloudy.claim`` go back unrun then too), and stops the Cloudy runs
+  still going 2 minutes before its time limit. A model stopped like this
+  hasn't failed: it goes back in the queue without counting an attempt, and
+  the next round's time limit is ``Run.cloudy.walltime_growth`` times
+  longer, up to ``Run.cloudy.max_walltime`` (lowering ``max_walltime`` and
+  resuming lowers a limit already grown past it).
+- **Its worker died without stopping it** (lost with its job, e.g. a node
+  failure). The finish job treats it as out of time. The finish job starts
+  as the round's workers end, but Slurm's accounting can lag behind, so it
+  asks ``sacct`` again for up to about 7 minutes before taking a worker as
+  still running.
+
+Running out of time is never a failure: it means the run's time limits are
+too short. So once the limit can't grow and models still run out of time,
+the section stops (``next: walltime`` in its ``state.yaml``, shown in red by
+watch) with those models back in the queue; raise ``Run.cloudy.max_walltime``
+and resume the run to carry on with a longer limit. A round that runs no
+model at all (nothing done, failed or out of time) stalls the section rather
+than submit the same round again.
 
 Models that failed every attempt (and couldn't be interpolated, see below)
-are marked ``1`` in the final grid's ``failures`` dataset, with NaN in
-their spectra and lines (they're most likely where the physics doesn't hold,
-so there's no honest value to give them), listed with why they last failed under
-``failures`` in ``state.yaml``, and listed in
-``<work_dir>/<section>/cloudy/<grid name>.failures``. Check this mask before using or
-publishing a grid: interpolating over a grid with NaN points gives NaN for
-anything that touches them.
+are:
+
+- marked ``1`` in the final grid's ``failures`` dataset, with NaN in their
+  spectra and lines (they're most likely where the physics doesn't hold, so
+  there's no honest value to give them);
+- listed with why they last failed under ``failures`` in ``state.yaml``;
+- listed in ``<work_dir>/<section>/cloudy/<grid name>.failures``.
+
+Check this mask before using or publishing a grid: interpolating over a grid
+with NaN points gives NaN for anything that touches them.
 
 Remedies
 --------
@@ -311,9 +348,13 @@ The work directory
          failed/<i>_<j>  holds how many times it failed
        state/<worker>.jsonl  each worker's records, until a finish job
                          gathers them into models.json
+       state/lost.jsonl  the models of workers that died while running
+                         them, until a finish job gathers them
        cloudy/<grid name>/<i>/<j>.in, .out, ...
        cloudy/<grid name>/grid_points.json   each model's grid point
+       cloudy/<grid name>/remedies.json      the remedied runs, if any
        cloudy/<grid name>/perturb.json       the perturbation plan, if any
+       cloudy/<grid name>.failures           the models that failed
 
 ``<i>`` and ``<j>`` are a model's incident and photoionisation indices.
 Jobs are named ``R<round>-<run name>[-C<k>]-<kind>``, so they sort by round
@@ -344,7 +385,8 @@ up on; and left), Cloudy run times, the models that failed with why, and
 finally the grid and the run's totals. A job that fails says so, with the
 ``resume`` command to carry on.
 
-Only the start, finish and assembly jobs (and ``run`` and ``resume``) write to
+Only the start, finish and assembly jobs (and ``run``, ``resume`` and
+``recheck``) write to
 ``run.log``. A line about one Cloudy section starts its tag with the
 section's label, e.g. ``[C2 finish 12379722]``; the sections' jobs may write
 at once, a line at a time. Each job also has its own log in
@@ -369,7 +411,9 @@ times), its jobs and how they ended,
 every round so far, the ``run.log`` lines about it and the whole run, the
 models that failed and the models running longest (with their grid points
 and Cloudy iterations; those slow for the round in yellow, to spot one that
-hangs). The title bar says which grid is shown, e.g. ``grid 2 of 4``.
+hangs). The title bar says which grid is shown, e.g. ``grid 2 of 4``, and
+number keys ``1``-``9`` and ``0`` show the grid with that number (``#`` on
+the all grids page).
 
 ``Tab`` moves between the panels with more to show (or click one), and
 ``Enter`` shows more: a job's details (its entry in the state file, its
@@ -382,8 +426,7 @@ Press ``g`` for the all grids page: progress across every grid, then a row
 per grid (its stage, progress, models done, running and failed, its run and
 its name); ``Enter`` shows the grid picked (``g`` or ``Esc`` goes back).
 ``o`` sorts the rows by the next column (counts most first, names A to Z),
-``O`` reverses the sort, and clicking a column's title sorts by it. Number
-keys ``1``-``9`` and ``0`` show the grid with that number (``#``). Every
+``O`` reverses the sort, and clicking a column's title sorts by it. Every
 panel scrolls with the mouse, and ``run.log`` follows new lines unless
 scrolled up. Press ``l``, ``r`` or ``f`` to show ``run.log``, the running models
 or the failed models full screen (again to go back), ``s`` for your Slurm
@@ -431,20 +474,25 @@ went down), carry it on with
 
    python -m syncretize.runner resume run.yaml
 
-which submits the start job again if the run hadn't got past it, or else
-each unfinished section's next stage (``next`` in its ``state.yaml``): the
-finish job of its current round (after its workers, if they are still
-running), or its assembly job; a section whose models ran out of time at
-``max_walltime`` gets a round with a longer limit, once it's been raised; a
-round whose job died before submitting its
-workers has them submitted now, and a run whose sections are all done is
-marked done. It does nothing for a job still queued or running, or when the
-run is done. With ``--local`` it runs the
-remaining stages here. Every stage keeps what earlier attempts did: the
-incident grid isn't made again, setting up the Cloudy inputs again keeps each
-model's state, and the finish job puts back the models of workers that died.
-A finish job keeps the workers' records until it has saved the round, so one
-that dies part way counts the round in full when run again.
+which submits:
+
+- the start job again, if the run hadn't got past it;
+- or else each unfinished section's next stage (``next`` in its
+  ``state.yaml``): the finish job of its current round (after its workers,
+  if they are still running), or its assembly job;
+- a round with a longer limit for a section whose models ran out of time at
+  ``max_walltime``, once it's been raised;
+- the workers of a round whose job died before submitting them.
+
+A run whose sections are all done is marked done. It does nothing for a job
+still queued or running, or when the run is done. With ``--local`` it runs
+the remaining stages here.
+
+Every stage keeps what earlier attempts did: the incident grid isn't made
+again, setting up the Cloudy inputs again keeps each model's state, and the
+finish job puts back the models of workers that died. A finish job keeps the
+workers' records until it has saved the round, so one that dies part way
+counts the round in full when run again.
 
 ``run`` refuses a work directory that already holds a run; use ``resume``.
 

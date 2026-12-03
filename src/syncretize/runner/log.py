@@ -5,9 +5,9 @@ time since the job started:
 
     [00012.34]: Wrote 1547 Cloudy inputs in 18 s
 
-The start, finish and assembly jobs, and ``run`` and ``resume``, also add
-the run's story to ``<work_dir>/run.log``, each line prefixed with the date
-and the job:
+The start, finish and assembly jobs, and ``run``, ``resume`` and
+``recheck``, also add the run's story to ``<work_dir>/run.log``, each line
+prefixed with the date and the job:
 
     2026-11-20 13:06:20 [C1 start 12379695] Wrote 1547 Cloudy inputs in 18 s
 

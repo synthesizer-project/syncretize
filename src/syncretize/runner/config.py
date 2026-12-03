@@ -67,7 +67,7 @@ CLOUDY_DEFAULTS = {
     # Crashed models are run again with numerical changes (see
     # syncretize.runner.remedy); [] for none
     "remedies": None,
-    # Pause for a look when many models fail (see Section.finish); false
+    # Pause for a look when many models fail (see Section._review); false
     # for never
     "review": True,
 }

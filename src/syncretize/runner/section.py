@@ -317,7 +317,8 @@ class Section(Stages):
                 f"{claimed} models are still claimed by running workers; "
                 "finish runs once every worker has stopped"
             )
-        # Lost models that failed (and any a larger max_retries now allows)
+        # Failed models with retries left (their worker stopped before
+        # retrying them, or max_retries has been raised)
         self.queue.requeue_failed(self.config.run["cloudy"]["max_retries"])
         records = self._gather_records()
         round_ = state.get("round", 1)
