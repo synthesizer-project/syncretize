@@ -158,6 +158,8 @@ The final HDF5 file contains:
 * incident, transmitted, nebular, and line spectra;
 * line IDs, wavelengths, luminosities, and continua;
 * expanded ionising-luminosity arrays;
+* the incident grid's ``star_fraction`` and ``remnant_fraction``, if it has
+  them;
 * an axis-shaped ``failures`` mask.
 
 Cloudy spectra and lines are normalised to the incident grid's HI ionising
