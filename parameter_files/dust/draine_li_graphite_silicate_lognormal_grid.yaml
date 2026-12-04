@@ -1,5 +1,6 @@
 # Opacity table for lognormal silicate/graphite populations, looked up at
-# kappa(lam; grain_size, grain_size_sigma).
+# kappa(lam; grain_size, grain_size_sigma). grain_size has 20 points per
+# decade, which keeps interpolation errors to at most ~0.5%.
 Model:
   grid_name: dust_extcurve_draine_li_graphite_silicate_lognormal_grid
   shape: lognormal
@@ -13,7 +14,7 @@ Axes:
     type: log-range
     min: 0.001
     max: 1.0
-    n: 31
+    n: 61
   - name: grain_size_sigma
     type: linear-range
     min: 0.1
