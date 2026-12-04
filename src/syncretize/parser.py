@@ -311,7 +311,7 @@ class Parser(argparse.ArgumentParser):
 
         # Number of processes to compute grid points with
         self.add_argument(
-            "--cores",
+            "--num-procs",
             type=int,
             default=1,
             help="Processes to compute grid points with (default 1).",

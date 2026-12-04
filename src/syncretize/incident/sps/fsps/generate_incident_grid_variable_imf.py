@@ -5,7 +5,7 @@ Example:
         --grid-dir path/to/grid/dir \
         --config-file \
         parameter_files/incident/sps/fsps/variable_high_mass_slope.yaml \
-        [--cores 4]
+        [--num-procs 4]
 """
 
 import fsps
@@ -74,11 +74,11 @@ def setup(config_file, input_dir=None):
     fsps_slopes = expand_fsps_slopes(fixed_slopes)
     sp_args = {
         "imf_type": 2,
-        "imf_lower_limit": float(fixed_boundaries[0]),
-        "imf_upper_limit": float(fixed_boundaries[-1]),
-        "imf1": float(fsps_slopes[0]),
-        "imf2": float(fsps_slopes[1]),
-        "imf3": float(fsps_slopes[2]),
+        "imf_lower_limit": fixed_boundaries[0],
+        "imf_upper_limit": fixed_boundaries[-1],
+        "imf1": fsps_slopes[0],
+        "imf2": fsps_slopes[1],
+        "imf3": fsps_slopes[2],
     }
     sp = stellar_population(sp_args)
 
@@ -176,5 +176,5 @@ if __name__ == "__main__":
         generate_point,
         args.grid_dir,
         param_file=args.config_file,
-        cores=args.cores,
+        nprocs=args.num_procs,
     )

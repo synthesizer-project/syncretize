@@ -3,10 +3,11 @@ Create FSPS synthesizer grids.
 
 Example:
     python generate_incident_grid.py \
+    --input-dir path/to/input/dir \
     --grid-dir path/to/grid/dir \
-    --config-file \
-    parameter_files/incident/sps/fsps/generate_incident_grid_template.yaml \
-    [--cores 4]
+    --include-chabrier \
+    --include-imf-variants \
+    [--num-procs 4]
 """
 
 import fsps
@@ -79,13 +80,12 @@ def setup(config_file, input_dir=None):
         "sps_name": "fsps",
         # this is set later depending on the isochrones/spectra used
         "sps_variant": False,
-        "imf_type": imf_type,
+        "imf_type": imf_type,  # named IMF or bpl (broken power law)
         "imf_masses": imf_masses,
         "imf_slopes": imf_slopes if imf_type == "bpl" else [],
         "alpha_enhancement": False,
         "pyfsps_version": str(fsps.__version__),
         "sps_version": str(config.model["sps_version"]),
-        **sps_home(),
     }
     print(model)
 
@@ -99,14 +99,17 @@ def setup(config_file, input_dir=None):
             "imf_upper_limit": imf_masses[-1],
             "imf_lower_limit": imf_masses[0],
         }
-    else:
+    elif imf_type == "bpl":
         imf_slopes = model["imf_slopes"]
         # NOTE THIS ASSUMES boundaries of 0.5, 1.0
+
         if (imf_masses[1] != 0.5) or (imf_masses[2] != 1.0):
+            # raise exception
             print(
                 """WARNING: this IMF definition requires that the boundaries
                 are [m_low, 0.5, 1.0, m_high]"""
             )
+
         sp_args = {
             "imf_type": 2,
             "imf_upper_limit": imf_masses[-1],
@@ -115,6 +118,9 @@ def setup(config_file, input_dir=None):
             "imf2": imf_slopes[1],
             "imf3": imf_slopes[2],
         }
+    else:
+        # raise exception
+        pass
     sp = stellar_population(sp_args)
 
     # Record the compiled libraries; the isochrones and spectra name the
@@ -122,6 +128,7 @@ def setup(config_file, input_dir=None):
     libraries = fsps_libraries(sp, config.model.get("libraries"))
     model["fsps_libraries"] = ",".join(libraries)
     model["sps_variant"] = "".join(libraries[:2])
+    model.update(sps_home())
     print(model["sps_variant"])
     print("metallicities:", sp.zlegend)
 
@@ -181,5 +188,5 @@ if __name__ == "__main__":
         generate_point,
         args.grid_dir,
         param_file=args.config_file,
-        cores=args.cores,
+        nprocs=args.num_procs,
     )

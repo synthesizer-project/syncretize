@@ -161,7 +161,7 @@ Add ``--download`` only for BC03, BC03 2016, BPASS or Yggdrasil. Other scripts n
 manually obtained files in the model-specific directory beneath
 ``--input-dir``.
 
-Every SPS script computes its grid point by point, and ``--cores N``
+Every SPS script computes its grid point by point, and ``--num-procs N``
 computes the points in ``N`` processes (default 1).
 
 Black-hole and AGN models

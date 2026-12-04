@@ -96,17 +96,21 @@ def test_build_grid_writes_every_point(tmp_path, point_axes):
         assert "log10_specific_ionising_luminosity/HI" in hdf
 
 
-def test_build_grid_cores_match_serial(tmp_path):
+def test_build_grid_nprocs_match_serial(tmp_path):
     serial = build_grid(
         fake_spec(), fake_generate_point, str(tmp_path), verbose=False
     )
     with h5py.File(serial, "r") as hdf:
-        one_core = hdf["spectra/incident"][()]
+        serial = hdf["spectra/incident"][()]
     parallel = build_grid(
-        fake_spec(), fake_generate_point, str(tmp_path), cores=3, verbose=False
+        fake_spec(),
+        fake_generate_point,
+        str(tmp_path),
+        nprocs=3,
+        verbose=False,
     )
     with h5py.File(parallel, "r") as hdf:
-        np.testing.assert_array_equal(hdf["spectra/incident"][()], one_core)
+        np.testing.assert_array_equal(hdf["spectra/incident"][()], serial)
 
 
 def test_build_grid_stores_the_param_file(tmp_path):

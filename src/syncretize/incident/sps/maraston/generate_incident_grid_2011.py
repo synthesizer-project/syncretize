@@ -139,7 +139,7 @@ def setup(config_file, input_dir):
     # open the config file and extract parameters
     config = load_params(config_file, model_keys=["variant", "imf_type"])
 
-    # The variant chosen in the config file ("standard" has no suffix)
+    # Only make the grid chosen in the config file ("standard" has no suffix)
     variant = get_choice(
         config.model,
         "variant",
@@ -153,10 +153,13 @@ def setup(config_file, input_dir):
     variant = False if variant == "standard" else variant
     if (variant is False) or (variant == "nearIRextended"):
         imfs = ["salpeter", "kroupa", "chabrier"]
-    else:
+
+    if (variant == "UVtheoretical") or (
+        variant == "UVtheoretical_nearIRextended"
+    ):
         imfs = ["salpeter"]
 
-    # The IMF chosen in the config file
+    # Only make the grid for the IMF chosen in the config file
     imf = get_choice(config.model, "imf_type", imfs)
     print(variant)
 
@@ -213,5 +216,5 @@ if __name__ == "__main__":
         generate_point,
         args.grid_dir,
         param_file=args.config_file,
-        cores=args.cores,
+        nprocs=args.num_procs,
     )

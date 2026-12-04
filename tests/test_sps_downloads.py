@@ -7,7 +7,7 @@ import tarfile
 import numpy as np
 import pytest
 
-from syncretize.incident.sps.utils import extract_gzipped_tables, read_bc03
+from syncretize.incident.sps.utils import convertBC03, extract_gzipped_tables
 
 
 def test_extract_gzipped_tables(tmp_path):
@@ -45,12 +45,12 @@ def _bc03_table(path, z, lams="1000. 2000."):
     return str(path)
 
 
-def test_read_bc03(tmp_path):
+def test_convertBC03(tmp_path):
     files = [
         _bc03_table(tmp_path / f"m{i}", z) for i, z in enumerate((0.02, 0.004))
     ]
 
-    seds, metallicities, ages, lams = read_bc03(files)
+    seds, metallicities, ages, lams = convertBC03(files)
 
     assert seds.shape == (2, 3, 2)
     assert np.array_equal(seds[1], [[1, 2], [3, 4], [5, 6]])
@@ -60,5 +60,5 @@ def test_read_bc03(tmp_path):
 
     # Tables that disagree are an error, not a silent None
     files.append(_bc03_table(tmp_path / "bad", 0.008, lams="1000. 3000."))
-    with pytest.raises(ValueError, match="wavelengths differ"):
-        read_bc03(files)
+    with pytest.raises(ValueError, match="Wavelength bins are not identical"):
+        convertBC03(files)
