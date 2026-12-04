@@ -92,7 +92,7 @@ if __name__ == "__main__":
     spin = np.array(parameters["spins"])
 
     # check whether isotropic or not
-    if np.isscalar(parameters["cosine_inclinations"]):
+    if isinstance(parameters["cosine_inclinations"], float):
         cosine_inclination = parameters["cosine_inclinations"]
         axes_names.remove("cosine_inclinations")
         isotropic = True

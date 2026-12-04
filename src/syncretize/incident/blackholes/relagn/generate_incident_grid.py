@@ -196,7 +196,7 @@ if __name__ == "__main__":
     }
 
     # Parameter ranges
-    cosine_inclination_range = [0.09, 1.0]
+    cosine_inclination_range = [0.09, 0.98]
     spin_range = [0.0, 0.998]
 
     # Set up the command line arguments
