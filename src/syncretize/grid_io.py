@@ -223,12 +223,17 @@ class GridFile:
 
         The mode is changed to ``"r+"`` after creation.
         """
-        self.hdf = h5py.File(self.filepath, self.mode)
+        # Found before the file is opened, so a failure leaves any existing
+        # file alone
         software = provenance.software()
-        self.hdf.attrs["syncretize_version"] = software["syncretize"]
+        syncretize_version = software.get("syncretize", "unknown")
+        self.hdf = h5py.File(self.filepath, self.mode)
+        self.hdf.attrs["syncretize_version"] = syncretize_version
         # Existing grid consumers still use the pre-rename metadata key.
-        self.hdf.attrs["synthesizer_grids_version"] = software["syncretize"]
-        self.hdf.attrs["synthesizer_version"] = software["synthesizer"]
+        self.hdf.attrs["synthesizer_grids_version"] = syncretize_version
+        self.hdf.attrs["synthesizer_version"] = software.get(
+            "synthesizer", "unknown"
+        )
         self.hdf.attrs["date_created"] = str(date.today())
         self._write_software(software)
         if self.param_file is not None:
@@ -897,7 +902,9 @@ class GridFile:
             for n, path in enumerate(param_files):
                 dset = grp.create_dataset(
                     f"files/{n}",
-                    data=Path(path).read_text(encoding="utf-8"),
+                    # As written: line endings kept, and bytes that
+                    # aren't UTF-8 replaced rather than failing
+                    data=_read_verbatim(path),
                     dtype=h5py.string_dtype(),
                 )
                 dset.attrs["path"] = str(Path(path).resolve())
@@ -1043,6 +1050,21 @@ def write_cloudy_build(grid_path, out_file=None, build=None):
             grp.attrs["data_sha256"] = provenance.directory_sha256(
                 os.path.join(build, "data")
             )
+
+
+def _read_verbatim(path):
+    """A text file's contents as written (line endings kept).
+
+    Args:
+        path (str)
+            The file.
+
+    Returns:
+        str
+            Its contents, read as UTF-8 (any bytes that aren't are replaced).
+    """
+    with open(path, encoding="utf-8", errors="replace", newline="") as file:
+        return file.read()
 
 
 def _write_attrs(grp, params):
