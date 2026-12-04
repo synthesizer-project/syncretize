@@ -8,12 +8,13 @@ Example usage:
 
 """
 
+import argparse
+import json
 import os
 import re
 
 import h5py
 import numpy as np
-import submission_scripts
 from synthesizer.emissions import Sed
 from synthesizer.grid import Grid
 from synthesizer.units import has_units
@@ -30,13 +31,15 @@ from unyt import (
     unyt_array,
     yr,
 )
-from utils import (
+
+from syncretize.cloudy import cloudy_module, submission_scripts
+from syncretize.cloudy.utils import (
+    THRESHOLD_KEY,
+    below_ionising_threshold,
     get_cloudy_params,
     get_grid_props_cloudy,
     resolve_param_file,
 )
-
-from syncretize.cloudy import cloudy17, cloudy23, cloudy25
 from syncretize.grid_io import GridFile, write_cloudy_build
 from syncretize.parser import Parser
 from syncretize.provenance import find_out_file
@@ -346,6 +349,43 @@ def get_grid_properties_hf(hf, verbose=True):
     return axes, *get_grid_props_cloudy(axes, axes_values, verbose=verbose)
 
 
+#: How much of the end of a .out holds a crash's report (Cloudy echoes the
+#: whole input deck and a backtrace after the assertion)
+CRASH_TAIL = 32768
+
+#: Cloudy's report of a failed assertion, e.g. "Failed: wid == 0." then
+#: "It happened in the file grains_qheat.cpp at line number 2047"
+ASSERTION = re.compile(
+    r"Failed: (.*?)\.?\s*\n\s*It happened in the file (\S+) at line number "
+    r"(\d+)"
+)
+
+#: Cloudy's last line's count of warnings, e.g. "Cloudy ends: 1400 zones, 3
+#: iterations, 3 warnings, 1 caution."
+WARNINGS = re.compile(r"Cloudy ends:[^\n]*?(\d+) warnings?")
+
+#: Why Cloudy stopped each iteration, e.g. "Calculation stopped because
+#: NZONE reached. Iteration 1 of 10"
+STOPPED = re.compile(r"Calculation stopped because ([^.\n]*)")
+
+#: The bits of a grid's "quality" dataset
+QUALITY = {
+    "warnings": 1,
+    "unintended_stop": 2,
+    "remedied": 4,
+    "interpolated": 8,
+    "failed": 16,
+}
+QUALITY_DESCRIPTION = (
+    "Bits saying how each point was made: 1 Cloudy warned (e.g. grains "
+    "above their sublimation temperature), 2 Cloudy stopped for an "
+    "unintended reason (e.g. the zone limit), 4 run again with a numerical "
+    "remedy after crashing (see the remedies attribute), 8 crashed and "
+    "interpolated between runs perturbed either side of it, 16 crashed and "
+    "couldn't be filled (NaN); 0 is a clean run"
+)
+
+
 def check_if_failed(
     model_to_check,
     extensions_to_check=["emergent_elin"],
@@ -353,41 +393,289 @@ def check_if_failed(
     """
     Function to check if a particular model has failed.
 
+    A model has failed (crashed) unless Cloudy finished its calculation
+    (its .out ends with "Cloudy ends: ...") and wrote each output file with
+    at least 100 bytes. A run Cloudy finished with warnings, or stopped for
+    an unintended reason (e.g. the zone limit), hasn't failed: see
+    ``cloudy_outcome`` for those.
+
     Args:
         model_to_check (str)
             The model, including path, to check.
         extensions_to_check (list)
             List of file extensions to check to check for each model.
 
+    Returns:
+        str or None
+            Why the model failed (e.g. "assert wid == 0 (grains_qheat.cpp:
+            2047)", Cloudy's last line, or "no .emergent_elin"), or None if
+            it didn't.
     """
+    try:
+        with open(model_to_check + ".out", "rb") as file:
+            file.seek(0, os.SEEK_END)
+            file.seek(max(0, file.tell() - CRASH_TAIL))
+            tail = file.read().decode(errors="replace")
+    except FileNotFoundError:
+        return "no .out"
+    if "Cloudy ends:" not in tail:
+        assertion = ASSERTION.search(tail)
+        if assertion:
+            return "assert {} ({}:{})".format(*assertion.groups())
+        lines = tail.strip().splitlines()
+        return lines[-1].strip() if lines else "empty .out"
 
-    failed = False
-
-    # Check if files exist
     for ext in extensions_to_check:
-        if not os.path.isfile(model_to_check + "." + ext):
-            failed = True
+        path = model_to_check + "." + ext
+        if not os.path.isfile(path):
+            return f"no .{ext}"
+        if os.path.getsize(path) < 100:
+            return f".{ext} under 100 bytes"
+    return None
 
-    # If they exist also check they have size >0
-    if not failed:
-        for ext in extensions_to_check:
-            if os.path.getsize(model_to_check + "." + ext) < 100:
-                failed = True
 
-    return failed
+def cloudy_outcome(model_to_check, extensions_to_check=["emergent_elin"]):
+    """
+    How a Cloudy run went: crashed, or finished cleanly or with caveats.
+
+    Args:
+        model_to_check (str)
+            The model, including path, to check.
+        extensions_to_check (list)
+            The output files it must have written.
+
+    Returns:
+        (str, str)
+            The outcome, "crashed" (see ``check_if_failed``), "unintended"
+            (finished, but Cloudy stopped for an unintended reason),
+            "warnings" (finished with warnings) or "clean", and why: the
+            crash, the stop or "<n> warnings" (None when clean).
+    """
+    crash = check_if_failed(model_to_check, extensions_to_check)
+    if crash:
+        return "crashed", crash
+    with open(model_to_check + ".out", "rb") as file:
+        file.seek(0, os.SEEK_END)
+        file.seek(max(0, file.tell() - 1000))
+        warnings = WARNINGS.search(file.read().decode(errors="replace"))
+    if not warnings:
+        return "clean", None
+    # The stop's warning is in the last iteration's report, well before the
+    # end: only runs with warnings are read in full
+    with open(model_to_check + ".out", "rb") as file:
+        text = file.read().decode(errors="replace")
+    if "stopped for unintended reasons" in text:
+        stops = STOPPED.findall(text)
+        return "unintended", stops[-1].strip() if stops else "unintended"
+    return "warnings", f"{warnings.group(1)} warnings"
+
+
+def _below(below_threshold, incident_index_tuple):
+    """Whether an incident point is below the ionising luminosity threshold
+    (and so wasn't run through cloudy)."""
+    return below_threshold is not None and bool(
+        below_threshold[tuple(incident_index_tuple)]
+    )
+
+
+def _first_run(cloudy_dir, new_grid_name, incident_index_list, n_photo):
+    """The first model with a continuum (.cont), for the wavelength grid."""
+    for incident_index in range(len(incident_index_list)):
+        for photoionisation_index in range(n_photo):
+            path = (
+                f"{cloudy_dir}/{new_grid_name}/"
+                f"{incident_index}/{photoionisation_index}"
+            )
+            if os.path.exists(path + ".cont"):
+                return path
+    raise ValueError(f"No cloudy continuum in {cloudy_dir}/{new_grid_name}")
+
+
+def _interpolations(cloudy_dir, new_grid_name, extensions_to_check):
+    """How to fill failed models from runs perturbed around them.
+
+    Reads the plan of perturbed runs kept beside the outputs
+    (perturb.json). For each parameter a failed model was
+    perturbed along whose two sides both ran, the model is the linear
+    interpolation between them (in log10 of the parameter where the plan
+    says so).
+
+    Returns:
+        dict
+            Each model ("<i>_<j>") with at least one such pair: a list of
+            (lower run, upper run, weight of the upper run) paths, without
+            extensions.
+    """
+    path = f"{cloudy_dir}/{new_grid_name}/perturb.json"
+    if not os.path.exists(path):
+        return {}
+    with open(path) as file:
+        plan = json.load(file)
+    interpolations = {}
+    for model, parameters in plan.items():
+        incident_index = model.partition("_")[0]
+        pairs = []
+        for parameter in parameters.values():
+            lower, upper = parameter.get("minus"), parameter.get("plus")
+            if lower is None or upper is None:
+                continue
+            paths = [
+                f"{cloudy_dir}/{new_grid_name}/{incident_index}/{run['name']}"
+                for run in (lower, upper)
+            ]
+            if any(check_if_failed(p, extensions_to_check) for p in paths):
+                continue  # one sided isn't enough
+            weight = (parameter["x"] - lower["x"]) / (upper["x"] - lower["x"])
+            pairs.append((*paths, weight))
+        if pairs:
+            interpolations[model] = pairs
+    return interpolations
+
+
+def _remedies(cloudy_dir, new_grid_name, extensions_to_check):
+    """The runs standing in for crashed models, run again with a remedy.
+
+    Reads the remedies tried, kept beside the outputs (remedies.json):
+    each model's runs in the order tried. A
+    crashed model is made from the first of its runs that didn't crash.
+
+    Returns:
+        dict
+            Each model ("<i>_<j>") with such a run: the run's path (without
+            extension) and the Cloudy parameters its remedy changed.
+    """
+    path = f"{cloudy_dir}/{new_grid_name}/remedies.json"
+    if not os.path.exists(path):
+        return {}
+    with open(path) as file:
+        tried = json.load(file)
+    remedies = {}
+    for model, runs in tried.items():
+        incident_index = model.partition("_")[0]
+        for run in runs:
+            run_path = (
+                f"{cloudy_dir}/{new_grid_name}/{incident_index}/{run['name']}"
+            )
+            if not check_if_failed(run_path, extensions_to_check):
+                remedies[model] = (run_path, run["changes"])
+                break
+    return remedies
+
+
+def _runs(
+    cloudy_dir,
+    new_grid_name,
+    incident_index_list,
+    n_photoionisation,
+    extensions_to_check,
+    below_threshold,
+    remedies,
+):
+    """How each grid point's Cloudy run went, worked out once.
+
+    Returns:
+        dict
+            Each model run through Cloudy ("<i>_<j>", none below the
+            ionising threshold): the run standing for it (its path, without
+            extension: its remedied run if it crashed and has one), that
+            run's outcome and why (see cloudy_outcome), and whether it was
+            remedied.
+    """
+    runs = {}
+    for incident_index, incident_index_tuple in enumerate(incident_index_list):
+        if _below(below_threshold, incident_index_tuple):
+            continue
+        for photoionisation_index in range(n_photoionisation):
+            model = f"{incident_index}_{photoionisation_index}"
+            path = (
+                f"{cloudy_dir}/{new_grid_name}/"
+                f"{incident_index}/{photoionisation_index}"
+            )
+            outcome, why = cloudy_outcome(path, extensions_to_check)
+            remedied = outcome == "crashed" and model in remedies
+            if remedied:
+                path = remedies[model][0]
+                outcome, why = cloudy_outcome(path, extensions_to_check)
+            runs[model] = (path, outcome, why, remedied)
+    return runs
+
+
+def _quality(
+    incident_index_list,
+    photoionisation_index_list,
+    new_shape,
+    interpolations,
+    runs,
+):
+    """Each grid point's QUALITY bits (0 below the threshold or clean)."""
+    quality = np.zeros(new_shape, dtype=np.int32)
+    for incident_index, incident_index_tuple in enumerate(incident_index_list):
+        for photoionisation_index, photoionisation_index_tuple in enumerate(
+            photoionisation_index_list
+        ):
+            model = f"{incident_index}_{photoionisation_index}"
+            if model not in runs:
+                continue  # below the ionising threshold
+            _, outcome, _, remedied = runs[model]
+            bits = QUALITY["remedied"] if remedied else 0
+            if outcome == "crashed":
+                bits |= QUALITY[
+                    "interpolated" if model in interpolations else "failed"
+                ]
+            elif outcome == "unintended":
+                bits |= QUALITY["unintended_stop"]
+            elif outcome == "warnings":
+                bits |= QUALITY["warnings"]
+            quality[
+                tuple(incident_index_tuple)
+                + tuple(photoionisation_index_tuple)
+            ] = bits
+    return quality
+
+
+def _normalised_run(cloudy, path, geometry, lam, log10_q):
+    """A run's spectra, and the factor normalising it to the grid point.
+
+    Cloudy runs a model at a total ionising luminosity; the grid stores it
+    per unit of the incident model (e.g. per solar mass), so each run is
+    scaled by the grid point's specific ionising luminosity over the run's.
+
+    Args:
+        log10_q (float)
+            The grid point's log10_specific_ionising_luminosity/HI, or None
+            to leave the run unscaled.
+
+    Returns:
+        (dict, float)
+            The run's spectra (unscaled) and the normalisation.
+    """
+    spec_dict = cloudy.read_continuum(
+        path, return_dict=True, geometry=geometry
+    )
+    if log10_q is None:
+        return spec_dict, 1.0
+    sed = Sed(lam=lam * Angstrom, lnu=spec_dict["incident"] * erg / s / Hz)
+    ionising_photon_production_rate = (
+        sed.calculate_ionising_photon_production_rate(
+            ionisation_energy=13.6 * eV, limit=100
+        )
+    )
+    return spec_dict, 10 ** (
+        log10_q - np.log10(ionising_photon_production_rate)
+    )
 
 
 def check_cloudy_runs(
     new_grid_name,
     cloudy_dir,
-    incident_index_list,
-    photoionisation_index_list,
-    extensions_to_check=["emergent_elin"],
+    runs,
     machine=None,
     cloudy_executable_path=None,
 ):
     """
     Check that all the cloudy runs have run properly.
+
+    Models made from a run with a remedy haven't failed.
 
     Args:
         new_grid_name
@@ -395,65 +683,31 @@ def check_cloudy_runs(
             runs are stored)
         cloudy_dir (str)
             Parent directory for the cloudy runs.
-        incident_index_list (list)
-            List of incident grid points
-        photoionisation_index_list (list)
-            List of photoionisation grid points
-        replace (boolean)
-            If a run has failed simply replace the model with the previous one.
-        extensions_to_check (list)
-            List of files to check for each model.
+        runs (dict)
+            How each grid point run through Cloudy went (see _runs).
 
     Returns:
-        failed_list : list
-            List of models that have failed.
+        int
+            How many models have failed.
     """
 
     # List of tuples describing failed models
     failed_list = []
 
-    for incident_index, incident_index_tuple in enumerate(incident_index_list):
-        for photoionisation_index, photoionisation_index_tuple in enumerate(
-            photoionisation_index_list
-        ):
-            # The model to check, including the full path
-            model_to_check = (
-                f"{cloudy_dir}/{new_grid_name}/"
-                f"{incident_index}/{photoionisation_index}"
-            )
+    for model, (_, outcome, why, _) in runs.items():
+        if outcome != "crashed":
+            continue
+        # Append the incident and photoionisation index to an array
+        incident_index, photoionisation_index = map(int, model.split("_"))
+        failed_list.append([incident_index, photoionisation_index])
 
-            # Check if it failed
-            failed = check_if_failed(
-                model_to_check,
-                extensions_to_check=extensions_to_check,
-            )
+        # If at least one model fails print a header
+        if len(failed_list) == 1:
+            print("Failed models:")
+            print("incident_index, photoionisation_index, why")
 
-            # Record models that have failed
-            if failed:
-                # The path to the cloudy out file
-                outfile = (
-                    f"{cloudy_dir}/{new_grid_name}/"
-                    f"{incident_index}/{photoionisation_index}.out"
-                )
-
-                # Grab the final line of
-                with open(outfile, "r") as file:
-                    lines = file.readlines()
-                    last_line = lines[-1].strip()
-
-                # Append the incident and photoionisation index to an array
-                failed_list.append([incident_index, photoionisation_index])
-
-                # If at least one model fails print a header
-                if len(failed_list) == 1:
-                    print("Failed models:")
-                    print(
-                        "incident_index, photoionisation_index, last line from"
-                        "cloudy"
-                    )
-
-                # Print the indices and the last line of the cloudy out file
-                print("    ", incident_index, photoionisation_index, last_line)
+        # Print the indices and why the model failed
+        print("    ", incident_index, photoionisation_index, why)
 
     number_of_failed_models = len(failed_list)
 
@@ -518,18 +772,6 @@ REQUIRED_SPEC_NAMES = (
 )
 
 
-def _cloudy_module(cloudy_version):
-    """Return the syncretize module reading this Cloudy version's outputs."""
-    major = cloudy_version.split(".")[0]
-    if major == "c17":
-        return cloudy17
-    if major == "c23":
-        return cloudy23
-    if major == "c25":
-        return cloudy25
-    raise ValueError(f"Unsupported Cloudy version: {cloudy_version}")
-
-
 def add_spectra(
     new_grid,
     new_grid_name,
@@ -540,8 +782,10 @@ def add_spectra(
     spec_names=SPEC_NAMES,
     norm_by_q=True,
     incident_grid_file=None,
-    extensions_to_check=["emergent_elin"],
     geometry=None,
+    below_threshold=None,
+    interpolations=None,
+    runs=None,
 ):
     """
     Open cloudy spectra and add them to the grid.
@@ -573,10 +817,17 @@ def add_spectra(
         incident_grid_file (str)
             Path to the incident grid file. If given, the normalised incident
             spectra are checked against it over CHECK_BAND.
-        extensions_to_check (list)
-            List of file extensions checked to decide if a model failed.
         geometry (str)
             The Cloudy geometry of the runs.
+        below_threshold (ndarray of bool)
+            The incident points below the ionising luminosity threshold,
+            which weren't run: their incident light is transmitted as it is,
+            with no nebular emission (needs incident_grid_file).
+        interpolations (dict)
+            Failed models to fill from runs perturbed around them (see
+            _interpolations).
+        runs (dict)
+            How each grid point run through Cloudy went (see _runs).
     """
 
     # Always store the spectra add_lines relies on. reflected_incident is
@@ -594,11 +845,18 @@ def add_spectra(
     )
 
     # ... and use to select the correct module.
-    cloudy = _cloudy_module(cloudy_version)
+    cloudy = cloudy_module(cloudy_version)
 
     # Read first spectra from the first grid point to get length and
     # wavelength grid.
-    lam = cloudy.read_wavelength(f"{cloudy_dir}/{new_grid_name}/0/0")
+    lam = cloudy.read_wavelength(
+        _first_run(
+            cloudy_dir,
+            new_grid_name,
+            incident_index_list,
+            len(photoionisation_index_list),
+        )
+    )
 
     # Write the spectra names... for some reason (not sure why since .keys()
     # gives the same result)
@@ -618,8 +876,7 @@ def add_spectra(
     # used by lines
     spectra["normalisation"] = np.ones(new_shape)
 
-    # Array for recording cloudy failures
-    failures = np.zeros(new_shape)
+    interpolations = interpolations or {}
 
     # Ratio of the normalised incident continuum to the input SED, per run.
     # The input is read from the file, not a loaded Grid, since synthesizer
@@ -627,7 +884,8 @@ def add_spectra(
     band = (lam > CHECK_BAND[0]) & (lam < CHECK_BAND[1])
     continuum_ratios = []
     input_spectra = None
-    if incident_grid_file is not None and band.any():
+    quiet = below_threshold is not None and below_threshold.any()
+    if incident_grid_file is not None and (band.any() or quiet):
         with h5py.File(incident_grid_file, "r") as incident_file:
             # Use the stored units (older grids without them are in
             # Angstrom and erg/s/Hz)
@@ -663,50 +921,64 @@ def add_spectra(
                 f"{incident_index}/{photoionisation_index}"
             )
 
-            # Check to see if the model failed or not
-            failed = check_if_failed(
-                infile, extensions_to_check=extensions_to_check
+            # Below the ionising threshold there is nothing to reprocess:
+            # the incident light is transmitted, with no nebular emission
+            if _below(below_threshold, incident_index_tuple):
+                incident = np.interp(lam, input_lam, input_lnu)
+                spectra["incident"][indices] = incident
+                spectra["transmitted"][indices] = incident
+                continue
+
+            # Check to see if the model failed or not (a crashed model run
+            # again with a remedy is that run)
+            model = f"{incident_index}_{photoionisation_index}"
+            infile, outcome, _, _ = runs[model]
+            failed = outcome == "crashed"
+
+            # The grid point's specific ionising luminosity, which the runs
+            # are normalised to
+            log10_q = (
+                new_grid.read_dataset(
+                    "log10_specific_ionising_luminosity/HI", indices=indices
+                )
+                if norm_by_q
+                else None
             )
 
-            # If the model has failed save the spectra as an array of zeros
-            if failed:
-                # Set all the spectra to zero but with the correct shape
+            if failed and model in interpolations:
+                # Interpolate between the runs perturbed either side of it
+                # (averaging over the parameters perturbed along)
                 for spec_name in spec_names:
                     spectra[spec_name][indices] = np.zeros(nlam)
+                for lower, upper, weight in interpolations[model]:
+                    for path, share in ((lower, 1 - weight), (upper, weight)):
+                        spec_dict, normalisation = _normalised_run(
+                            cloudy, path, geometry, lam, log10_q
+                        )
+                        for spec_name in spec_names:
+                            spectra[spec_name][indices] += (
+                                share
+                                * spec_dict[spec_name]
+                                * normalisation
+                                / len(interpolations[model])
+                            )
 
-                # Record failures in array
-                failures[indices] = 1
+            # A model that failed every attempt and couldn't be
+            # interpolated is likely somewhere the physics doesn't hold, so
+            # it has no spectra: NaN, rather than a zero that looks real
+            elif failed:
+                for spec_name in spec_names:
+                    spectra[spec_name][indices] = np.nan
 
             else:
-                # Read the continuum file containing the spectra
-                spec_dict = cloudy.read_continuum(
-                    infile, return_dict=True, geometry=geometry
+                # Read the continuum file containing the spectra and
+                # renormalise it by the specific ionising photon luminosity
+                spec_dict, normalisation = _normalised_run(
+                    cloudy, infile, geometry, lam, log10_q
                 )
 
-                # Calculate the specific ionising photon luminosity and use
-                # this to renormalise the spectrum.
-                if norm_by_q:
-                    # Create sed object
-                    sed = Sed(
-                        lam=lam * Angstrom,
-                        lnu=spec_dict["incident"] * erg / s / Hz,
-                    )
-
-                    # Calculate Q
-                    ionising_photon_production_rate = (
-                        sed.calculate_ionising_photon_production_rate(
-                            ionisation_energy=13.6 * eV, limit=100
-                        )
-                    )
-
-                    # Calculate normalisation
-                    normalisation = new_grid.read_dataset(
-                        "log10_specific_ionising_luminosity/HI",
-                        indices=indices,
-                    ) - np.log10(ionising_photon_production_rate)
-
-                    # Save normalisation for later use (rescaling lines)
-                    spectra["normalisation"][indices] = 10**normalisation
+                # Save normalisation for later use (rescaling lines)
+                spectra["normalisation"][indices] = normalisation
 
                 # Save the normalised spectrum to the correct grid point
                 for spec_name in spec_names:
@@ -760,15 +1032,6 @@ def add_spectra(
         wavelength=lam * Angstrom,
     )
 
-    # Need to write the dataset containing the failures
-    new_grid.write_dataset(
-        "failures",
-        failures * dimensionless,
-        "array of model failures",
-        False,
-        verbose=False,
-    )
-
     return lam, spectra
 
 
@@ -784,6 +1047,11 @@ def add_lines(
     line_type="linelist",
     include_intrinsic=False,
     extensions_to_check=["emergent_elin"],
+    below_threshold=None,
+    geometry=None,
+    interpolations=None,
+    runs=None,
+    norm_by_q=True,
 ):
     """
     Open cloudy lines and add them to the HDF5 grid
@@ -814,7 +1082,29 @@ def add_lines(
             lines/luminosity_intrinsic.
         extensions_to_check (list)
             List of file extensions checked to decide if a model failed.
+        below_threshold (ndarray of bool)
+            The incident points below the ionising luminosity threshold.
+        geometry (str)
+            The Cloudy geometry of the runs.
+        interpolations (dict)
+            Failed models to fill from runs perturbed around them (see
+            _interpolations).
+        runs (dict)
+            How each grid point run through Cloudy went (see _runs).
+        norm_by_q (bool)
+            Normalise the lines to the grid point's specific ionising
+            luminosity (see add_spectra). Without spectra each run is
+            normalised from its own continuum, so needs its .cont file.
     """
+    interpolations = interpolations or {}
+
+    def read_lines(path, extension):
+        """A run's line IDs, wavelengths and luminosities, by wavelength."""
+        ids, wavelengths, luminosities = cloudy.read_linelist(
+            path, extension=extension
+        )
+        order = np.argsort(wavelengths)
+        return ids[order], wavelengths[order], luminosities[order]
 
     if spectra is not None:
         calculate_continuum = True
@@ -840,7 +1130,18 @@ def add_lines(
     )
 
     # ... and use to select the correct module.
-    cloudy = _cloudy_module(cloudy_version)
+    cloudy = cloudy_module(cloudy_version)
+
+    # Without spectra, normalise each run from its own continuum (.cont)
+    if norm_by_q and not calculate_continuum:
+        lam = cloudy.read_wavelength(
+            _first_run(
+                cloudy_dir,
+                new_grid_name,
+                incident_index_list,
+                len(photoionisation_index_list),
+            )
+        )
 
     # Open the first linelist and use it to populate the keys
     with open(f"{cloudy_dir}/{new_grid_name}/0/linelist.dat") as file:
@@ -903,8 +1204,9 @@ def add_lines(
         for continuum_quantity in continuum_quantities:
             lines[continuum_quantity] = np.empty((*new_shape, nlines))
 
-    # Array for recording cloudy failures
-    failures = np.zeros(new_shape)
+    # Points below the ionising threshold, filled once the line wavelengths
+    # are known
+    quiet_points = []
 
     # Loop over incident models and photoionisation models
     for incident_index, incident_index_tuple in enumerate(incident_index_list):
@@ -922,26 +1224,78 @@ def add_lines(
                 f"{incident_index}/{photoionisation_index}"
             )
 
-            # Check to see if the model failed or not
-            failed = check_if_failed(
-                infile, extensions_to_check=extensions_to_check
+            if _below(below_threshold, incident_index_tuple):
+                quiet_points.append(indices)
+                continue
+
+            # Check to see if the model failed or not (a crashed model run
+            # again with a remedy is that run)
+            model = f"{incident_index}_{photoionisation_index}"
+            infile, outcome, _, _ = runs[model]
+            failed = outcome == "crashed"
+
+            # The grid point's specific ionising luminosity, which the runs
+            # are normalised to
+            log10_q = (
+                new_grid.read_dataset(
+                    "log10_specific_ionising_luminosity/HI", indices=indices
+                )
+                if norm_by_q
+                else None
             )
 
-            # If the model has failed save the luminosities as an array of
-            # zeros
-            if failed:
-                # Set the line luminosities to zero
-                lines["luminosity"][indices] = np.zeros(nlines)
+            if failed and model in interpolations:
+                # Interpolate between the runs perturbed either side of it,
+                # each normalised to the grid point (they ran at slightly
+                # different ionising luminosities)
+                extensions = ["emergent_elin"]
                 if include_intrinsic:
-                    lines["luminosity_intrinsic"][indices] = np.zeros(nlines)
-
-                # Set the continuum luminosities to zero
+                    extensions.append("intrinsic_elin")
+                totals = {extension: 0.0 for extension in extensions}
+                pairs = interpolations[model]
+                for lower, upper, weight in pairs:
+                    for path, share in ((lower, 1 - weight), (upper, weight)):
+                        normalisation = (
+                            _normalised_run(
+                                cloudy, path, geometry, lam, log10_q
+                            )[1]
+                            if norm_by_q
+                            else 1.0
+                        )
+                        for extension in extensions:
+                            ids, line_wavelengths, luminosities = read_lines(
+                                path, extension
+                            )
+                            totals[extension] = totals[extension] + (
+                                share
+                                * luminosities
+                                * normalisation
+                                / len(pairs)
+                            )
+                if "wavelength" not in lines:
+                    lines["wavelength"], lines["id"] = line_wavelengths, ids
+                lines["luminosity"][indices] = totals["emergent_elin"]
+                if include_intrinsic:
+                    lines["luminosity_intrinsic"][indices] = totals[
+                        "intrinsic_elin"
+                    ]
                 if calculate_continuum:
                     for continuum_quantity in continuum_quantities:
-                        lines[continuum_quantity][indices] = np.zeros(nlines)
+                        lines[continuum_quantity][indices] = np.interp(
+                            line_wavelengths,
+                            lam,
+                            spectra_[continuum_quantity][indices],
+                        )
 
-                # Record failures in array
-                failures[indices] = 1
+            # A model that failed and couldn't be interpolated has no lines
+            # either (NaN, as its spectra)
+            elif failed:
+                lines["luminosity"][indices] = np.nan
+                if include_intrinsic:
+                    lines["luminosity_intrinsic"][indices] = np.nan
+                if calculate_continuum:
+                    for continuum_quantity in continuum_quantities:
+                        lines[continuum_quantity][indices] = np.nan
 
             else:
                 # Read line quantities
@@ -965,11 +1319,14 @@ def add_lines(
                     # Record list of IDs
                     lines["id"] = ids
 
-                # If spectra have been calculated extract the normalisation ..
+                # The spectra's normalisation if there are spectra, else
+                # the run's own
                 if calculate_continuum:
                     normalisation = spectra["normalisation"][indices]
-
-                # Otherwise set the normalisation to unity
+                elif norm_by_q:
+                    normalisation = _normalised_run(
+                        cloudy, infile, geometry, lam, log10_q
+                    )[1]
                 else:
                     normalisation = 1.0
 
@@ -1024,6 +1381,20 @@ def add_lines(
             "cannot build the lines grid."
         )
 
+    # Below the ionising threshold there are no lines, and the continua are
+    # the (transmitted) incident light's
+    for indices in quiet_points:
+        lines["luminosity"][indices] = 0.0
+        if include_intrinsic:
+            lines["luminosity_intrinsic"][indices] = 0.0
+        if calculate_continuum:
+            for continuum_quantity in continuum_quantities:
+                lines[continuum_quantity][indices] = np.interp(
+                    lines["wavelength"],
+                    lam,
+                    spectra_[continuum_quantity][indices],
+                )
+
     # Apply units to the wavelength
     lines["wavelength"] *= Angstrom
 
@@ -1042,83 +1413,60 @@ def add_lines(
         lines,
     )
 
-    # Need to write the dataset containing the failures
-    # This is repeated if spectra were made.
-    if spectra is not None:
-        print("Dataset of failed models already written out!")
-    else:
-        new_grid.write_dataset(
-            "failures",
-            failures * dimensionless,
-            "array of model failures",
-            False,
-            verbose=False,
-        )
 
+def create_synthesizer_grid(
+    grid_dir,
+    cloudy_dir,
+    incident_grid_name,
+    cloudy_param_file,
+    extra_cloudy_param_file=None,
+    include_spectra=False,
+    include_intrinsic_lines=False,
+    machine=None,
+    cloudy_executable_path=None,
+    verbose=False,
+    norm_by_q=True,
+):
+    """
+    Make a synthesizer grid from the cloudy outputs of an incident grid.
 
-if __name__ == "__main__":
-    # Set up the command line arguments
-    parser = Parser(
-        description="Create Synthesizer HDF5 grid files from cloudy outputs.",
-        cloudy_args=True,
-    )
+    Failed models are recorded in the grid's failures dataset; their spectra
+    and lines are interpolated from runs perturbed around them, made from a
+    remedied run, or NaN (see the quality dataset).
 
-    # Add additional parameters which are specific to this script
+    Args:
+        grid_dir (str):
+            The directory holding the incident grid, and the new grid.
+        cloudy_dir (str):
+            The directory holding the cloudy outputs, in
+            <new_grid_name>/<incident index>/<photoionisation index>.
+        incident_grid_name (str):
+            The incident grid's name (with or without .hdf5).
+        cloudy_param_file (str):
+            The cloudy parameter file (see resolve_param_file).
+        extra_cloudy_param_file (str, optional):
+            A parameter file whose parameters supersede cloudy_param_file's.
+        include_spectra (bool):
+            Store the spectra as well as the lines.
+        include_intrinsic_lines (bool):
+            Also store the intrinsic line luminosities.
+        machine (str, optional):
+            Write a submission script for this machine rerunning failures.
+        cloudy_executable_path (str, optional):
+            The cloudy directory, for the submission script.
+        verbose (bool):
+            Print more.
+        norm_by_q (bool):
+            Normalise each run to the grid point's specific ionising
+            luminosity (see add_spectra).
 
-    # Machine (for submission script generation for failed models)
-    parser.add_argument("--machine", type=str, required=False, default=None)
-
-    # Path to cloudy directory (not the executable; this is assumed to
-    # {cloudy}/{cloudy_version}/source/cloudy.exe)
-    parser.add_argument(
-        "--cloudy-executable-path", type=str, required=False, default=None
-    )
-
-    # Should we include the spectra in the grid?
-    parser.add_argument(
-        "--include-spectra",
-        action="store_true",
-        help="Should the spectra be included in the grid?",
-        default=False,
-        required=False,
-    )
-
-    # Should we include the intrinsic line luminosities in the grid?
-    parser.add_argument(
-        "--include-intrinsic-lines",
-        action="store_true",
-        help="Also store intrinsic line luminosities (from the cloudy "
-        "'intrinsic_elin' output) as lines/luminosity_intrinsic.",
-        default=False,
-        required=False,
-    )
-
-    # Should we normalise by the specific ionising luminosity?
-    parser.add_argument(
-        "--norm-by-Q",
-        "-Q",
-        default=True,
-        required=False,
-        help="Should the grid be normalised by the specific "
-        "ionising luminosity? (default is True)",
-    )
-
-    # Parse arguments
-    args = parser.parse_args()
-
-    # Unpack arguments
-    grid_dir = args.grid_dir
-    cloudy_dir = args.cloudy_output_dir
-    incident_grid_name = args.incident_grid
-    cloudy_param_file = resolve_param_file(args.cloudy_paramfile)
-    extra_cloudy_param_file = args.cloudy_paramfile_extra
+    Returns:
+        str:
+            The new grid's path.
+    """
+    cloudy_param_file = resolve_param_file(cloudy_param_file)
     if extra_cloudy_param_file is not None:
         extra_cloudy_param_file = resolve_param_file(extra_cloudy_param_file)
-    include_spectra = args.include_spectra
-    include_intrinsic_lines = args.include_intrinsic_lines
-    machine = args.machine
-    cloudy_executable_path = args.cloudy_executable_path
-    verbose = args.verbose
 
     print(" " * 80)
     print("-" * 80)
@@ -1126,11 +1474,8 @@ if __name__ == "__main__":
     print("cloudy_param_file:", cloudy_param_file)
     print("extra_cloudy_param_file:", extra_cloudy_param_file)
 
-    if incident_grid_name.split(".")[-1] != "hdf5":
-        incident_grid_file = incident_grid_name + ".hdf5"
-    else:
-        incident_grid_file = incident_grid_name
-        incident_grid_name = "".join(incident_grid_name.split(".")[:-1])
+    # Names can hold dots (e.g. "...-0.1,100"), so only drop the extension
+    incident_grid_name = incident_grid_name.removesuffix(".hdf5")
 
     # Get name of new grid (concatenation of incident_grid and cloudy
     # parameter file)
@@ -1208,7 +1553,6 @@ if __name__ == "__main__":
 
     # Else, we need to specify that the only photonionisation model is 0
     else:
-        photoionisation_n_models = 1
         photoionisation_index_list = [[]]
         photoionisation_shape = ()
 
@@ -1258,21 +1602,50 @@ if __name__ == "__main__":
     if include_spectra and geometry != "spherical":
         extensions_to_check.append("refl")
 
-    # Check cloudy runs and potentially replace them by the nearest grid point
-    # if they fail.
-    number_of_failed_models = check_cloudy_runs(
+    # Incident points with too few ionising photons weren't run
+    below_threshold = below_ionising_threshold(
+        incident_grid.grid_filename,
+        fixed_photoionisation_params.get(THRESHOLD_KEY),
+    )
+
+    # Failed models that can be interpolated from runs perturbed around them
+    interpolations = _interpolations(
+        cloudy_dir, new_grid_name, extensions_to_check
+    )
+    if interpolations:
+        print(
+            f"{len(interpolations)} failed models are interpolated from runs "
+            "perturbed around them"
+        )
+
+    # Crashed models run again with a numerical remedy
+    remedies = _remedies(cloudy_dir, new_grid_name, extensions_to_check)
+    if remedies:
+        print(f"{len(remedies)} crashed models are made from remedied runs")
+
+    # How each grid point's run went (each output read once)
+    runs = _runs(
+        cloudy_dir,
+        new_grid_name,
+        incident_index_list,
+        len(photoionisation_index_list),
+        extensions_to_check,
+        below_threshold,
+        remedies,
+    )
+
+    # List the failed runs (and write a script to run them again)
+    check_cloudy_runs(
         new_grid_name,
         cloudy_dir,
-        incident_index_list,
-        photoionisation_index_list,
-        extensions_to_check=extensions_to_check,
+        runs,
         machine=machine,
         cloudy_executable_path=cloudy_executable_path,
     )
 
     # Even if a grid point has failed the code will now still create a grid,
-    # recording failures with zeros in the spectra and line quantities. The
-    # code will also save an array of failure flags.
+    # with NaN in the failed points' spectra and line quantities, and the
+    # failures flagged in the "failures" dataset.
 
     # Now add spectra.
     if include_spectra:
@@ -1284,10 +1657,12 @@ if __name__ == "__main__":
             photoionisation_index_list,
             new_shape,
             spec_names=SPEC_NAMES,
-            norm_by_q=True,
+            norm_by_q=norm_by_q,
             incident_grid_file=incident_grid.grid_filename,
-            extensions_to_check=extensions_to_check,
             geometry=geometry,
+            below_threshold=below_threshold,
+            interpolations=interpolations,
+            runs=runs,
         )
         print("Added spectra")
         print(spectra.keys())
@@ -1308,10 +1683,136 @@ if __name__ == "__main__":
         line_type="linelist",
         include_intrinsic=include_intrinsic_lines,
         extensions_to_check=extensions_to_check,
+        below_threshold=below_threshold,
+        geometry=geometry,
+        interpolations=interpolations,
+        runs=runs,
+        norm_by_q=norm_by_q,
     )
     print("Added lines")
+
+    # How each point was made: clean, with Cloudy's caveats, remedied,
+    # interpolated or failed
+    changes = sorted(
+        {json.dumps(c, sort_keys=True) for _, c in remedies.values()}
+    )
+    quality = _quality(
+        incident_index_list,
+        photoionisation_index_list,
+        new_shape,
+        interpolations,
+        runs,
+    )
+    new_grid.write_dataset(
+        "quality",
+        quality * dimensionless,
+        QUALITY_DESCRIPTION,
+        False,
+        verbose=False,
+        bits=json.dumps(QUALITY),
+        remedies=json.dumps([json.loads(c) for c in changes]),
+    )
+    # The failed and interpolated points on their own, from their bits
+    new_grid.write_dataset(
+        "failures",
+        (quality & QUALITY["failed"] > 0).astype(float) * dimensionless,
+        "1 where every Cloudy attempt failed and the model couldn't be "
+        "interpolated; its spectra and lines are NaN",
+        False,
+        verbose=False,
+    )
+    new_grid.write_dataset(
+        "interpolated",
+        (quality & QUALITY["interpolated"] > 0).astype(float) * dimensionless,
+        "1 where the model failed and was interpolated between runs "
+        "perturbed either side of it",
+        False,
+        verbose=False,
+    )
+
+    # Mark the points below the ionising threshold, over every
+    # photoionisation point
+    extra = len(new_shape) - below_threshold.ndim
+    new_grid.write_dataset(
+        "below_threshold",
+        np.broadcast_to(
+            below_threshold.reshape(below_threshold.shape + (1,) * extra),
+            new_shape,
+        ).astype(float)
+        * dimensionless,
+        "1 where the incident ionising luminosity is below the "
+        f"threshold ({THRESHOLD_KEY}), so cloudy wasn't run",
+        False,
+        verbose=False,
+    )
 
     # The Cloudy version the models ran with, from one of their outputs
     out_file = find_out_file(os.path.join(cloudy_dir, new_grid_name))
     if out_file is not None:
         write_cloudy_build(new_grid.filepath, out_file=out_file)
+
+    return new_grid.filepath
+
+
+if __name__ == "__main__":
+    # Set up the command line arguments
+    parser = Parser(
+        description="Create Synthesizer HDF5 grid files from cloudy outputs.",
+        cloudy_args=True,
+    )
+
+    # Add additional parameters which are specific to this script
+
+    # Machine (for submission script generation for failed models)
+    parser.add_argument("--machine", type=str, required=False, default=None)
+
+    # Path to cloudy directory (not the executable; this is assumed to
+    # {cloudy}/{cloudy_version}/source/cloudy.exe)
+    parser.add_argument(
+        "--cloudy-executable-path", type=str, required=False, default=None
+    )
+
+    # Should we include the spectra in the grid?
+    parser.add_argument(
+        "--include-spectra",
+        action="store_true",
+        help="Should the spectra be included in the grid?",
+        default=False,
+        required=False,
+    )
+
+    # Should we include the intrinsic line luminosities in the grid?
+    parser.add_argument(
+        "--include-intrinsic-lines",
+        action="store_true",
+        help="Also store intrinsic line luminosities (from the cloudy "
+        "'intrinsic_elin' output) as lines/luminosity_intrinsic.",
+        default=False,
+        required=False,
+    )
+
+    # Should we normalise by the specific ionising luminosity?
+    parser.add_argument(
+        "--norm-by-Q",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Normalise the grid by the specific ionising luminosity "
+        "(default; --no-norm-by-Q to leave it unnormalised)",
+    )
+
+    # Parse arguments
+    args = parser.parse_args()
+
+    create_synthesizer_grid(
+        grid_dir=args.grid_dir,
+        cloudy_dir=args.cloudy_output_dir,
+        incident_grid_name=args.incident_grid,
+        cloudy_param_file=args.cloudy_paramfile,
+        extra_cloudy_param_file=args.cloudy_paramfile_extra,
+        include_spectra=args.include_spectra,
+        include_intrinsic_lines=args.include_intrinsic_lines,
+        machine=args.machine,
+        cloudy_executable_path=args.cloudy_executable_path,
+        verbose=args.verbose,
+        norm_by_q=args.norm_by_Q,
+    )
