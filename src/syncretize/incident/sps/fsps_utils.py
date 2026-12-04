@@ -44,7 +44,10 @@ def sps_home():
             "sps_home" and "sps_home_commit" ("" when not known).
     """
     home = os.environ.get("SPS_HOME", "")
-    commit = _git(home, "rev-parse", "HEAD") if home else None
+    # Only $SPS_HOME's own commit, not that of a repository it sits in
+    prefix = _git(home, "rev-parse", "--show-prefix") if home else None
+    is_root = prefix is not None and not prefix.strip()
+    commit = _git(home, "rev-parse", "HEAD") if is_root else None
     return {"sps_home": home, "sps_home_commit": (commit or "").strip()}
 
 

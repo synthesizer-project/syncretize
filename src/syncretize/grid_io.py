@@ -897,7 +897,7 @@ class GridFile:
             for n, path in enumerate(param_files):
                 dset = grp.create_dataset(
                     f"files/{n}",
-                    data=Path(path).read_text(),
+                    data=Path(path).read_text(encoding="utf-8"),
                     dtype=h5py.string_dtype(),
                 )
                 dset.attrs["path"] = str(Path(path).resolve())
