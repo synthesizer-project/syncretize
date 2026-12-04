@@ -211,8 +211,9 @@ def test_shipped_parameter_files_load(path):
     assert cfg["grid_name"]
     if "graphite_silicate" in path.name:
         assert set(cfg["materials"]) == {"graphite", "silicate"}
+        assert cfg["family"] == "Draine & Li (Graphite & Silicate curves)"
     if "_pah_" in path.name:
-        assert cfg["family"] == "pah"
+        assert cfg["family"] == "Draine & Li (PAH curves)"
 
 
 def test_missing_table_needs_download(monkeypatch, tmp_path):

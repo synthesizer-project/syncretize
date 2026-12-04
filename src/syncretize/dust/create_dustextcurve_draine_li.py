@@ -40,10 +40,11 @@ Two opacities are written for every material:
     geometry.
 
 One parameter file makes one grid: a single size-distribution shape, the
-materials of one family (grains: silicate, graphite; pah: pah_ionised,
-pah_neutral, whose optical tables cover different radii and wavelengths)
-and axes shared by all of them. Parameter files use the Model / Constants /
-Axes / Sampling form of syncretize's incident scripts; see
+materials of one family (silicate and graphite, or pah_ionised and
+pah_neutral: the two families' optical tables cover different radii and
+wavelengths) and axes shared by all of them. Parameter files use the
+Model / Constants / Axes / Sampling form of syncretize's incident scripts;
+see
 parameter_files/dust/create_dustextcurve_draine_li_template.yaml for every
 key. Shapes:
   - lognormal: axes (grain_size, grain_size_sigma). The lognormal is
@@ -120,22 +121,22 @@ MATERIALS = {
     "silicate": {
         "table": "Sil_81",
         "label": "silicate",
-        "family": "grains",
+        "family": "Draine & Li (Graphite & Silicate curves)",
     },
     "graphite": {
         "table": "Gra_81",
         "label": "graphite",
-        "family": "grains",
+        "family": "Draine & Li (Graphite & Silicate curves)",
     },
     "pah_ionised": {
         "table": "PAHion_30",
         "label": "pahionised",
-        "family": "pah",
+        "family": "Draine & Li (PAH curves)",
     },
     "pah_neutral": {
         "table": "PAHneu_30",
         "label": "pahneutral",
-        "family": "pah",
+        "family": "Draine & Li (PAH curves)",
     },
 }
 
@@ -686,9 +687,9 @@ def parse_params(
             for f in sorted({v["family"] for v in MATERIALS.values()})
         }
         raise ValueError(
-            "Model.materials must all be from one family, since their "
-            f"optical tables share radii and wavelengths: {groups}. Use one "
-            "parameter file per family."
+            "Model.materials must all be from one family, since the "
+            "families' optical tables cover different radii and "
+            f"wavelengths: {groups}. Use one parameter file per family."
         )
 
     expected = SHAPE_AXES[shape]
