@@ -9,9 +9,7 @@ Example:
 
 import gzip
 import os
-import re
 import shutil
-import sys
 import tarfile
 
 import numpy as np
@@ -19,8 +17,13 @@ import requests
 from tqdm import tqdm
 from unyt import Hz, angstrom, dimensionless, erg, s, yr
 
-from syncretize.grid_io import GridFile
-from syncretize.incident.sps.utils import get_model_filename
+from syncretize.incident.builder import (
+    GridSpec,
+    Output,
+    build_grid,
+    table_point,
+)
+from syncretize.incident.sps.utils import convertBC03, get_model_filename
 from syncretize.parser import Parser, load_params
 
 
@@ -73,163 +76,37 @@ def download_data(input_dir):
     os.remove(save_path)
 
 
-def readBC03Array(file, lastLineFloat=None):
-    """Read a record from bc03 ascii file. The record starts with the
-       number of elements N and is followed by N numbers. The record may
-       or may not start within a line, i.e. a line need not necessarily
-       start with a record.
-    Parameters:
-    ----------------------------------------------------------------------
-    file: handle on open bc03 ascii file
-    lastLineFloat: still open line from last line read, in case of a
-                   record starting mid-line.
-    Returns array, lastLine, where:
-    ----------------------------------------------------------------------
-    array = The array values read from the file
-    lastLine = The remainder of the last line read (in floating format),
-               for continued reading of the file
-    """
+def setup(config_file, input_dir):
+    """Read the config and the BC03 tables (see syncretize.incident.builder).
 
-    if lastLineFloat is None or len(lastLineFloat) == 0:
-        # Nothing in last line, so read next line
-        line = file.readline()
-        lineStr = line.split()
-        lastLineFloat = [float(x) for x in lineStr]
-    # Read array 'header' (i.e. number of elements)
-    arrayCount = int(lastLineFloat[0])  # Length of returned array
-    array = np.empty(arrayCount)  # Initialise the array
-    lastLineFloat = lastLineFloat[1 : len(lastLineFloat)]
-    iA = 0  # Running array index
-    while True:  # Read numbers until array is full
-        for iL in range(0, len(lastLineFloat)):  # Loop numbers in line
-            array[iA] = lastLineFloat[iL]
-            iA = iA + 1
-            if iA >= arrayCount:  # Array is full so return
-                return array, lastLineFloat[iL + 1 :]
-        line = file.readline()  # Went through the line so get the next one
-        lineStr = line.split()
-        lastLineFloat = [float(x) for x in lineStr]
-
-
-def convertBC03(files=None):
-    """Convert BC03 outputs
-
-    Parameters (user will be prompted for those if not present):
-    ----------------------------------------------------------------------
-    files: list of each BC03 SED ascii file, typically named
-           bc2003_xr_mxx_xxxx_ssp.ised_ASCII
-    """
-
-    # Prompt user for files if not provided--------------------
-    if files is None:
-        print(
-            "Please write the model to read",
-        )
-        files = []
-        while True:
-            filename = input("filename >")
-            if filename == "":
-                break
-            files.append(filename)
-        print("ok checking now")
-        if not len(files):
-            print("No BC03 files given, nothing do to")
-            return
-
-    # Initialise ---------------------------------------------------------
-    ageBins = None
-    lambdaBins = None
-    metalBins = [None] * len(files)
-    seds = np.array([[[None]]])
-
-    print("Reading BC03 files and converting...")
-    # Loop SED tables for different metallicities
-    for iFile, fileName in enumerate(files):
-        print("Converting file ", fileName)
-        with open(fileName, "r") as file:
-            ages, lastLine = readBC03Array(file)  # Read age bins
-            nAge = len(ages)
-            print("Number of ages: %s" % nAge)
-            if ageBins is None:
-                ageBins = ages
-                seds.resize(
-                    (seds.shape[0], len(ageBins), seds.shape[2]),
-                    refcheck=False,
-                )
-            if not np.array_equal(ages, ageBins):  # check for consistency
-                print("Age bins are not identical everywhere!!!")
-                print("CANCELLING CONVERSION!!!")
-                return
-            # Read four (five ?) useless lines
-            line = file.readline()
-            line = file.readline()
-            line = file.readline()
-            line = file.readline()
-            line = file.readline()
-            # These last three lines are identical and contain the metallicity
-            (jmetal,) = re.search(r"Z=([0-9]+\.?[0-9]*)", line).groups()
-            metalBins[iFile] = eval(jmetal)
-            seds.resize(
-                (len(metalBins), seds.shape[1], seds.shape[2]), refcheck=False
-            )
-            # Read wavelength bins
-            lambdas, lastLine = readBC03Array(file, lastLineFloat=lastLine)
-            if lambdaBins is None:  # Write wavelengths to sed file
-                lambdaBins = lambdas
-                seds.resize(
-                    (seds.shape[0], seds.shape[1], len(lambdaBins)),
-                    refcheck=False,
-                )
-            if not np.array_equal(
-                lambdas, lambdaBins
-            ):  # check for consistency
-                print("Wavelength bins are not identical everywhere!!!")
-                print("CANCELLING CONVERSION!!!")
-                return
-            # Read luminosities
-            for iAge in range(0, nAge):
-                lums, lastLine = readBC03Array(file, lastLineFloat=lastLine)
-                if len(lums) != len(lambdaBins):
-                    print("Inconsistent number of wavelength bins in BC03")
-                    print("STOPPING!!")
-                    return
-                # Read useless array
-                tmp, lastLine = readBC03Array(file, lastLineFloat=lastLine)
-                seds[iFile, iAge] = lums
-                progress = (iAge + 1) / nAge
-                sys.stdout.write(
-                    "\rProgress: [{0:50s}] {1:.1f}%".format(
-                        "#" * int(progress * 50), progress * 100
-                    )
-                )
-            print(" ")
-            lastLine = None
-
-    return (
-        np.array(seds, dtype=np.float64),
-        np.array(metalBins, dtype=np.float64),
-        np.array(ageBins, dtype=np.float64),
-        np.array(lambdaBins, dtype=np.float64),
-    )
-
-
-def make_grid(input_dir, grid_dir, synthesizer_model_name, param_file=None):
-    """Main function to convert BC03 grids and
-    produce grids used by synthesizer.
-
-    Arguments:
+    Args:
+        config_file (str)
+            The parameter file.
         input_dir (str)
-            The directory where input files are downloaded.
-        grid_dir (str)
-            The directory where the grid is created.
-        synthesizer_model_name (str)
-            The name of the model used as the filename.
-        param_file (str)
-            The parameter file to store in the grid.
-    """
+            The directory holding the source data, in a bc03 subdirectory.
 
-    # output filename
-    out_filename = f"{grid_dir}/{synthesizer_model_name}.hdf5"
+    Returns:
+        GridSpec
+            The whole grid, as a single point.
+    """
+    # open the config file (BC03 2003 has nothing to choose)
+    load_params(config_file)
+
+    model = {
+        "sps_name": "bc03",
+        "sps_version": "2003",
+        "sps_variant": "padova00",
+        "imf_type": "chabrier03",  # named IMF or bpl (broken power law)
+        "imf_masses": [0.1, 100],
+        "imf_slopes": False,
+        "alpha_enhancement": False,
+    }
+
+    # Create synthesizer style model name
+    synthesizer_model_name = get_model_filename(model)
+    print(synthesizer_model_name)
+
+    input_dir = f"{input_dir}/bc03"
 
     # Define base path
     basepath = f"{input_dir}/bc03/models/Padova2000/chabrier/"
@@ -261,31 +138,27 @@ def make_grid(input_dir, grid_dir, synthesizer_model_name, param_file=None):
     spec *= 3.826e33  # erg s^-1 AA^-1 Msol^-1
     spec *= lam / nu  # erg s^-1 Hz^-1 Msol^-1
 
-    # Create the GridFile ready to take outputs
-    out_grid = GridFile(out_filename, param_file=param_file)
-
-    # A dictionary with Boolean values for each axis, where True
-    # indicates that the attribute should be interpolated in
-    # logarithmic space.
-    log_on_read = {"ages": True, "metallicities": False}
-
-    # Write everything out thats common to all models
-    out_grid.write_grid_common(
+    return GridSpec(
+        grid_name=synthesizer_model_name,
         model=model,
         axes={
             "ages": ages * yr,
             "metallicities": metallicities * dimensionless,
         },
         wavelength=lam * angstrom,
-        spectra={"incident": spec * erg / s / Hz},
+        outputs={"incident": Output(units=erg / s / Hz)},
         alt_axes=("ages", "metallicities"),
-        log_on_read=log_on_read,
+        # A dictionary with Boolean values for each axis, where True
+        # indicates that the attribute should be interpolated in
+        # logarithmic space.
+        log_on_read={"ages": True, "metallicities": False},
         weight="initial_masses",
+        data={"outputs": {"incident": spec}},
     )
 
-    # Include the specific ionising photon luminosity
-    print("Calculating and saving specific ionising luminosity")
-    out_grid.add_specific_ionising_lum()
+
+#: The whole table is read in setup, so the grid is a single point
+generate_point = table_point
 
 
 if __name__ == "__main__":
@@ -298,20 +171,8 @@ if __name__ == "__main__":
     # Unpack the arguments
     args = parser.parse_args()
 
-    # open the config file (BC03 2003 has nothing to choose)
-    load_params(args.config_file)
-
     # the directory to store downloaded input files
-    input_dir = args.input_dir
-
-    # the directory to store the grid
-    grid_dir = args.grid_dir
-
-    sps_name = "bc03"
-
-    # append sps_name to input_dir to define where to store downloaded input
-    # files
-    input_dir += f"/{sps_name}"
+    input_dir = f"{args.input_dir}/bc03"
 
     # create directory to store downloaded output if it doesn't exist
     if not os.path.exists(input_dir):
@@ -321,24 +182,11 @@ if __name__ == "__main__":
     if args.download:
         download_data(input_dir)
 
-    model = {
-        "sps_name": sps_name,
-        "sps_version": "2003",
-        "sps_variant": "padova00",
-        "imf_type": "chabrier03",  # named IMF or bpl (broken power law)
-        "imf_masses": [0.1, 100],
-        "imf_slopes": False,
-        "alpha_enhancement": False,
-    }
-
-    # Create synthesizer style model name
-    synthesizer_model_name = get_model_filename(model)
-    print(synthesizer_model_name)
-
     # Get and write the grid
-    out_filename = make_grid(
-        input_dir,
-        grid_dir,
-        synthesizer_model_name,
+    build_grid(
+        setup(args.config_file, args.input_dir),
+        generate_point,
+        args.grid_dir,
         param_file=args.config_file,
+        nprocs=args.num_procs,
     )

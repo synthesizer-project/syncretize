@@ -135,6 +135,9 @@ BPASS 2.3 adds alpha enhancement as a third axis in its combined grid. Give
 ``alpha_enhancement`` in the config file's ``Constants`` for a grid at one
 value, or in its ``Axes`` for the combined grid.
 
+Both BPASS scripts take ``--download`` to fetch the tables the config
+needs from the BPASS release on SharePoint.
+
 BC03 and Maraston
 ^^^^^^^^^^^^^^^^^
 
@@ -154,9 +157,12 @@ Other file-backed SPS conversions follow this command shape:
        --grid-dir grids \
        --config-file parameter_files/incident/sps/<model>/generate_incident_grid*_template.yaml
 
-Add ``--download`` only for BC03, BC03 2016, or Yggdrasil. Other scripts need
+Add ``--download`` only for BC03, BC03 2016, BPASS or Yggdrasil. Other scripts need
 manually obtained files in the model-specific directory beneath
 ``--input-dir``.
+
+Every SPS script computes its grid point by point, and ``--num-procs N``
+computes the points in ``N`` processes (default 1).
 
 Black-hole and AGN models
 -------------------------
