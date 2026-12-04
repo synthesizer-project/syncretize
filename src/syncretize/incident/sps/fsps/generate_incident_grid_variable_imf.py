@@ -18,6 +18,7 @@ from syncretize.incident.sps.fsps_utils import (
     fsps_libraries,
     imf_values_at_axis,
     load_fsps_imf_config,
+    sps_home,
 )
 from syncretize.incident.sps.utils import get_model_filename
 from syncretize.parser import Parser
@@ -76,6 +77,7 @@ def generate_grid(config, grid_dir, config_file):
         "pyfsps_version": str(fsps.__version__),
         "fsps_libraries": ",".join(libraries),
         "imf_config": str(config_file),
+        **sps_home(),
     }
     if axis is not None:
         model["variable_imf_parameter"] = axis["name"]
