@@ -75,11 +75,13 @@ alone (see ``syncretize.provenance``):
    and, when installed, fsps). When syncretize or synthesizer is run from a
    git checkout, its full commit (``syncretize_commit``) and any changes not
    yet committed, as a diff (the ``syncretize_diff`` dataset, empty if
-   none), so the exact code can be checked out again. Run from a checkout,
+   none), so the exact code can be checked out again (new files git doesn't
+   track yet aren't in the diff, so add them first). Run from a checkout,
    ``syncretize_version`` is worked out from git (the version file written
    on installing goes out of date as commits are made). FSPS reads its data
    in compiled code, so FSPS grids also record ``sps_home`` ($SPS_HOME) and
-   ``sps_home_commit`` (its git commit) in ``Model``.
+   ``sps_home_commit`` (its git commit) in ``Model``; changes to $SPS_HOME
+   not yet committed aren't recorded.
 
 ``CloudyParams`` (Cloudy grids)
    The Cloudy parameters as attributes and, in ``files/0`` (and

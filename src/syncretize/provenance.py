@@ -185,7 +185,7 @@ def _git(directory, *args):
     return result.stdout if result.returncode == 0 else None
 
 
-@functools.cache
+@functools.lru_cache(maxsize=None)
 def checkout(name):
     """A package's git commit and uncommitted changes, if run from git.
 
@@ -196,7 +196,8 @@ def checkout(name):
     Returns:
         dict or None
             "commit" (the full hash) and "diff" (``git diff HEAD``: the
-            changes to tracked files not yet committed, empty if none);
+            changes to tracked files not yet committed, empty if none; new
+            files git doesn't track yet aren't included);
             None when the package isn't in a git checkout (e.g. installed
             from a wheel, whose version names its commit).
     """
@@ -261,7 +262,7 @@ def version(name):
         return f"{installed} ({commit})" if installed else commit
 
 
-@functools.cache
+@functools.lru_cache(maxsize=None)
 def software():
     """Everything ``Software`` records (see the module docstring).
 
