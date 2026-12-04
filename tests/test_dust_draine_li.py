@@ -58,7 +58,7 @@ def _lognormal(a, sigma, materials=("silicate", "graphite"), **constants):
     return dl.parse_params(
         {"shape": "lognormal", "materials": list(materials)},
         {"densities": _densities(materials), **constants},
-        {"a": a, "sigma": sigma},
+        {"grain_size": a, "grain_size_sigma": sigma},
     )
 
 
@@ -67,7 +67,7 @@ def _powerlaw(a_min, a_max, materials=("silicate", "graphite"), **constants):
     return dl.parse_params(
         {"shape": "powerlaw", "materials": list(materials)},
         {"power": -3.5, "densities": _densities(materials), **constants},
-        {"a_min": a_min, "a_max": a_max},
+        {"grain_size_min": a_min, "grain_size_max": a_max},
     )
 
 
@@ -155,15 +155,22 @@ def test_load_config_reads_parameter_file(tmp_path):
         },
         {"n_a_int": 50, "densities": "{silicate: 3.0}"},
         {
-            "a": {"type": "log-range", "min": 0.001, "max": 1.0, "n": 4},
-            "sigma": {"type": "values", "values": "[0.75]"},
+            "grain_size": {
+                "type": "log-range",
+                "min": 0.001,
+                "max": 1.0,
+                "n": 4,
+            },
+            "grain_size_sigma": {"type": "values", "values": "[0.75]"},
         },
     )
     cfg = dl.load_config(str(path))
     assert cfg["grid_name"] == "my_grid"
-    assert list(cfg["axes"]) == ["a", "sigma"]
-    np.testing.assert_allclose(cfg["axes"]["a"], [0.001, 0.01, 0.1, 1.0])
-    np.testing.assert_array_equal(cfg["axes"]["sigma"], [0.75])
+    assert list(cfg["axes"]) == ["grain_size", "grain_size_sigma"]
+    np.testing.assert_allclose(
+        cfg["axes"]["grain_size"], [0.001, 0.01, 0.1, 1.0]
+    )
+    np.testing.assert_array_equal(cfg["axes"]["grain_size_sigma"], [0.75])
     assert cfg["n_a_int"] == 50
     assert cfg["densities"] == {"silicate": 3.0}
     assert cfg["power"] is None
@@ -175,15 +182,15 @@ def test_load_config_reads_parameter_file(tmp_path):
         ({"foo": 1}, None, "unknown Constants keys"),
         (
             {},
-            {"a": {"type": "values", "values": "[0.1, 0.01]"}},
+            {"grain_size": {"type": "values", "values": "[0.1, 0.01]"}},
             "strictly increasing",
         ),
         ({}, {"b": {"type": "values", "values": "[0.1]"}}, "must be one of"),
     ],
 )
 def test_load_config_rejects_bad_format(tmp_path, constants, axes, message):
-    axes = axes or {"a": {"type": "values", "values": "[0.1]"}}
-    axes.setdefault("sigma", {"type": "values", "values": "[0.75]"})
+    axes = axes or {"grain_size": {"type": "values", "values": "[0.1]"}}
+    axes.setdefault("grain_size_sigma", {"type": "values", "values": "[0.75]"})
     path = _write_param_file(
         tmp_path / "params.yaml",
         {"shape": "lognormal", "materials": "[silicate]"},
@@ -354,7 +361,7 @@ def test_powerlaw_nan_only_for_unphysical_cells(synthetic_tables):
             finite = np.all(np.isfinite(mat["kappa"][ct]), axis=-1)
             np.testing.assert_array_equal(finite, physical)
             assert np.all(mat["kappa"][ct][physical] > 0)
-        int_hi = mat["extra"]["integrated_a_max"][0]
+        int_hi = mat["extra"]["integrated_grain_size_max"][0]
         np.testing.assert_allclose(int_hi[physical & (hi_grid > 10)], 10.0)
 
 
@@ -391,10 +398,15 @@ def test_powerlaw_matches_direct_integral(synthetic_tables):
             None,
             "one family",
         ),
-        ({}, {}, {"a": [0.1]}, "must be exactly"),
+        ({}, {}, {"grain_size": [0.1]}, "must be exactly"),
         ({}, {"power": -3.5}, None, "only used by shape powerlaw"),
         ({"shape": "powerlaw"}, {}, None, "power is required"),
-        ({}, {}, {"a": [0.0, 0.1], "sigma": [0.5]}, "must be > 0"),
+        (
+            {},
+            {},
+            {"grain_size": [0.0, 0.1], "grain_size_sigma": [0.5]},
+            "must be > 0",
+        ),
         ({}, {"n_a_int": 1}, None, "n_a_int must be an integer"),
         ({}, {"n_a_int": 50.5}, None, "n_a_int must be an integer"),
         (
@@ -424,9 +436,9 @@ def test_invalid_params_raise(model, constants, axes, message):
     constants = {"densities": _densities(known), **constants}
     if axes is None:
         axes = (
-            {"a_min": [0.01], "a_max": [0.1]}
+            {"grain_size_min": [0.01], "grain_size_max": [0.1]}
             if model["shape"] == "powerlaw"
-            else {"a": [0.1], "sigma": [0.5]}
+            else {"grain_size": [0.1], "grain_size_sigma": [0.5]}
         )
     with pytest.raises(ValueError, match=message):
         dl.parse_params(model, constants, axes)
@@ -446,8 +458,18 @@ def test_write_grid_layout(synthetic_tables, tmp_path):
         },
         {"densities": "{pah_ionised: 2.24, pah_neutral: 2.24}"},
         {
-            "a": {"type": "log-range", "min": 0.001, "max": 0.01, "n": 3},
-            "sigma": {"type": "linear-range", "min": 0.2, "max": 0.8, "n": 4},
+            "grain_size": {
+                "type": "log-range",
+                "min": 0.001,
+                "max": 0.01,
+                "n": 3,
+            },
+            "grain_size_sigma": {
+                "type": "linear-range",
+                "min": 0.2,
+                "max": 0.8,
+                "n": 4,
+            },
         },
     )
     results = dl.compute_opacities(dl.load_config(str(param_file)))
@@ -458,13 +480,15 @@ def test_write_grid_layout(synthetic_tables, tmp_path):
     assert Path(path) == tmp_path / "opacities.hdf5"
 
     with h5py.File(path, "r") as hf:
-        assert _decode(hf.attrs["axes"]) == ["a", "sigma"]
-        assert hf["axes/a"].attrs["log_on_read"]
-        assert not hf["axes/sigma"].attrs["log_on_read"]
-        np.testing.assert_allclose(hf["axes/sigma"][()], [0.2, 0.4, 0.6, 0.8])
+        assert _decode(hf.attrs["axes"]) == ["grain_size", "grain_size_sigma"]
+        assert hf["axes/grain_size"].attrs["log_on_read"]
+        assert not hf["axes/grain_size_sigma"].attrs["log_on_read"]
+        np.testing.assert_allclose(
+            hf["axes/grain_size_sigma"][()], [0.2, 0.4, 0.6, 0.8]
+        )
         assert (
-            "mu = ln(a / 1 micron) - 3 sigma^2"
-            in (hf["axes/a"].attrs["Description"])
+            "mu = ln(a_m / 1 micron) - 3 sigma^2"
+            in (hf["axes/grain_size"].attrs["Description"])
         )
         n_wav = hf["wavelength"].shape[0]
         for ct, info in dl.CURVE_TYPES.items():

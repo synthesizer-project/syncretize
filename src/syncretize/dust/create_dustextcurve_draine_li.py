@@ -17,12 +17,14 @@ to one gram, so the full dust mass is kept but the mass outside the table
 is effectively given the opacity per gram of the grains inside it. kappa is
 therefore biased for distributions with significant mass outside the table,
 e.g. a lognormal centred at a table edge has half its mass outside it
-(the default PAH lognormal, a = 0.001 um and sigma = 0.75, has 8.5%).
+(the default PAH lognormal, grain_size = 0.001 um and grain_size_sigma =
+0.75, has 8.5%).
 How much is affected is stored in every output:
   - lognormal: untruncated_mass_fraction, the fraction of each
     untruncated lognormal's mass inside the table (1 = no truncation).
-  - powerlaw: integrated_a_min/integrated_a_max, the radius range actually
-    integrated after clipping [a_min, a_max] to the table.
+  - powerlaw: integrated_grain_size_min/integrated_grain_size_max, the
+    radius range actually integrated after clipping
+    [grain_size_min, grain_size_max] to the table.
 Check these before using cells near or beyond the table edges.
 
 The extinction scales linearly with the dust mass: for a line of sight with
@@ -43,18 +45,21 @@ and axes shared by all of them. Parameter files use the Model / Constants /
 Axes / Sampling form of syncretize's incident scripts; see
 parameter_files/dust/create_dustextcurve_draine_li_template.yaml for every
 key. Shapes:
-  - lognormal: axes (a, sigma). The lognormal is defined in number,
+  - lognormal: axes (grain_size, grain_size_sigma). The lognormal is
+    defined in number,
         n(a) = M0 / (sqrt(2 pi) sigma a) exp(-(ln a - mu)^2 / (2 sigma^2)),
-    and the a axis is its mass-median radius (micron), so
-    mu = ln(a / 1 micron) - 3 sigma^2 and the number-median radius is
-    a_n = e^mu = a exp(-3 sigma^2). Cells with (to double precision) none
+    with sigma = grain_size_sigma, its width in ln(a). The grain_size axis
+    is its mass-median radius a_m (micron), so
+    mu = ln(a_m / 1 micron) - 3 sigma^2 and the number-median radius is
+    a_n = e^mu = a_m exp(-3 sigma^2). Cells with (to double precision) none
     of their mass in the optical table are NaN. A lognormal narrower than
     the integration grid spacing is effectively evaluated at the nearest
     grid radius.
-  - powerlaw: axes (a_min, a_max), dn/da propto a^power on [a_min, a_max]
-    (micron). Covers MRN-like size ranges and discrete grain-size bins.
-    Cells with a_min >= a_max, or with no overlap with the optical table,
-    are NaN.
+  - powerlaw: axes (grain_size_min, grain_size_max), dn/da propto
+    a^power on [grain_size_min, grain_size_max] (micron). Covers MRN-like
+    size ranges and discrete grain-size bins. Cells with
+    grain_size_min >= grain_size_max, or with no overlap with the optical
+    table, are NaN.
 
 Output layout (readable by synthesizer's Grid):
   attrs axes                       axis names, in array-dimension order
@@ -64,8 +69,9 @@ Output layout (readable by synthesizer's Grid):
   /extinction_curves/<material>    kappa from Q_ext, (*axes, n_wavelength)
   /attenuation_curves/<material>   kappa from Q_abs + (1 - g) Q_sca
   lognormal: /untruncated_mass_fraction/<material>, (*axes)
-  powerlaw:  /integrated_a_min/<material>, /integrated_a_max/<material>,
-             the radius range actually integrated in each cell, (*axes)
+  powerlaw:  /integrated_grain_size_min/<material>,
+             /integrated_grain_size_max/<material>, the radius range
+             actually integrated in each cell, (*axes)
 
 The parameter file is stored verbatim in the grid's ParameterFile group.
 
@@ -148,22 +154,23 @@ MICRON_TO_CM = (1.0 * um).to("cm").value  # 1e-4
 
 # Grid axes of each shape, in array-dimension order
 SHAPE_AXES = {
-    "lognormal": ("a", "sigma"),
-    "powerlaw": ("a_min", "a_max"),
+    "lognormal": ("grain_size", "grain_size_sigma"),
+    "powerlaw": ("grain_size_min", "grain_size_max"),
 }
 # Radius axes (micron): stored in micron and interpolated in log by
 # synthesizer. Other axes are interpolated linearly.
-RADIUS_AXES = {"a", "a_min", "a_max"}
+RADIUS_AXES = {"grain_size", "grain_size_min", "grain_size_max"}
 AXIS_DESCRIPTIONS = {
-    "a": (
-        "Mass-median grain radius of the lognormal (micron). The lognormal "
-        "is defined in number, n(a) propto (1/a) exp(-(ln a - mu)^2 / "
-        "(2 sigma^2)), so mu = ln(a / 1 micron) - 3 sigma^2 and the "
-        "number-median radius is a_n = e^mu = a exp(-3 sigma^2)"
+    "grain_size": (
+        "Mass-median grain radius a_m of the lognormal (micron). The "
+        "lognormal is defined in number, n(a) propto (1/a) exp(-(ln a - "
+        "mu)^2 / (2 sigma^2)) with sigma = grain_size_sigma, so "
+        "mu = ln(a_m / 1 micron) - 3 sigma^2 and the number-median radius "
+        "is a_n = e^mu = a_m exp(-3 sigma^2)"
     ),
-    "sigma": "Width of the lognormal in ln(a)",
-    "a_min": "Lower radius cut-off of the power law (micron)",
-    "a_max": "Upper radius cut-off of the power law (micron)",
+    "grain_size_sigma": "Width sigma of the lognormal in ln(a)",
+    "grain_size_min": "Lower radius cut-off of the power law (micron)",
+    "grain_size_max": "Upper radius cut-off of the power law (micron)",
 }
 # Keys the parameter file accepts in its Model and Constants sections
 MODEL_KEYS = ("shape", "materials")
@@ -803,7 +810,9 @@ def size_distribution(
     if cfg["shape"] == "lognormal":
         a_grid = integration_grid(radii, n_a_int)
         a_m, sig = np.meshgrid(
-            cfg["axes"]["a"], cfg["axes"]["sigma"], indexing="ij"
+            cfg["axes"]["grain_size"],
+            cfg["axes"]["grain_size_sigma"],
+            indexing="ij",
         )
         n = lognormal_shape(a_grid, a_m, sig)
         w = np.broadcast_to(trapezoid_weights(a_grid * MICRON_TO_CM), n.shape)
@@ -830,7 +839,8 @@ def size_distribution(
 
     # powerlaw: put every cut-off on the integration grid so each cell is
     # integrated exactly between its own limits
-    a_min_axis, a_max_axis = cfg["axes"]["a_min"], cfg["axes"]["a_max"]
+    a_min_axis = cfg["axes"]["grain_size_min"]
+    a_max_axis = cfg["axes"]["grain_size_max"]
     a_grid = integration_grid(
         radii, n_a_int, np.concatenate([a_min_axis, a_max_axis])
     )
@@ -845,17 +855,19 @@ def size_distribution(
         "w": restricted_trapezoid_weights(a_grid, int_lo, int_hi),
         "valid": valid,
         "extra": {
-            "integrated_a_min": (
+            "integrated_grain_size_min": (
                 int_lo,
                 um,
                 "Lower limit of the radius range integrated in each cell: "
-                "a_min clipped to the optical table (NaN for empty cells)",
+                "grain_size_min clipped to the optical table (NaN for "
+                "empty cells)",
             ),
-            "integrated_a_max": (
+            "integrated_grain_size_max": (
                 int_hi,
                 um,
                 "Upper limit of the radius range integrated in each cell: "
-                "a_max clipped to the optical table (NaN for empty cells)",
+                "grain_size_max clipped to the optical table (NaN for "
+                "empty cells)",
             ),
         },
     }
@@ -1002,14 +1014,16 @@ def write_grid(
     if results["shape"] == "lognormal":
         model["lognormal_definition"] = (
             "n(a) = M0 / (sqrt(2 pi) sigma a) exp(-(ln a - mu)^2 / "
-            "(2 sigma^2)); axis a is the mass-median radius, "
-            "mu = ln(a / 1 micron) - 3 sigma^2"
+            "(2 sigma^2)); axis grain_size is the mass-median radius a_m "
+            "and axis grain_size_sigma is sigma, so "
+            "mu = ln(a_m / 1 micron) - 3 sigma^2"
         )
     else:
         model["power"] = results["power"]
         model["powerlaw_definition"] = (
-            "dn/da propto a^power on [a_min, a_max]; NaN where "
-            "a_min >= a_max or the range misses the optical table"
+            "dn/da propto a^power on [grain_size_min, grain_size_max]; "
+            "NaN where grain_size_min >= grain_size_max or the range "
+            "misses the optical table"
         )
 
     # How the size distributions are truncated to the optical table (the
@@ -1019,8 +1033,9 @@ def write_grid(
         "untruncated_mass_fraction (fraction of each untruncated "
         "lognormal's mass inside the table, 1 = no truncation)"
         if results["shape"] == "lognormal"
-        else "integrated_a_min/integrated_a_max (the radius range actually "
-        "integrated after clipping [a_min, a_max] to the table)"
+        else "integrated_grain_size_min/integrated_grain_size_max (the "
+        "radius range actually integrated after clipping "
+        "[grain_size_min, grain_size_max] to the table)"
     )
     model["truncation"] = (
         "Q is never extrapolated in radius. Any part of a size "
@@ -1153,7 +1168,8 @@ def example_cells(results: Dict[str, Any], n_cells: int) -> List[Tuple]:
     """
     A few grid cells to plot: up to n_cells nodes spread along the first
     axis, with the second axis at its middle node (lognormal) or its
-    largest value (powerlaw, where small a_max leaves cells empty). Cells
+    largest value (powerlaw, where small grain_size_max leaves cells
+    empty). Cells
     that are NaN for any material are skipped.
     """
     sizes = [v.size for v in results["axes"].values()]

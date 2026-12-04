@@ -10,10 +10,10 @@ Constants:
     pah_neutral: 2.24
   power: -3.5
 Axes:
-  - name: a_min
+  - name: grain_size_min
     type: values
     values: [0.0001]
-  - name: a_max
+  - name: grain_size_max
     type: values
     values: [0.01]
 Sampling:

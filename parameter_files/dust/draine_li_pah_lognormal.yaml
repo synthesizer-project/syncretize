@@ -9,10 +9,10 @@ Constants:
     pah_ionised: 2.24
     pah_neutral: 2.24
 Axes:
-  - name: a
+  - name: grain_size
     type: values
     values: [0.001]
-  - name: sigma
+  - name: grain_size_sigma
     type: values
     values: [0.75]
 Sampling:
