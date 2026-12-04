@@ -9,7 +9,8 @@ Example:
 
 import fsps
 import numpy as np
-from unyt import Hz, Msun, angstrom, dimensionless, erg, s, yr
+from unyt import Hz, angstrom, dimensionless, erg, s, yr
+from unyt.unit_symbols import Msun
 
 from syncretize.grid_io import GridFile
 from syncretize.incident.sps.fsps_utils import (

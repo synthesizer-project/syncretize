@@ -22,7 +22,8 @@ from numpy.typing import NDArray
 from relagn import relagn
 from scipy.optimize import brentq
 from synthesizer.exceptions import InconsistentParameter
-from unyt import Angstrom, Hz, Msun, dimensionless, erg, s
+from unyt import Angstrom, Hz, dimensionless, erg, s
+from unyt.unit_symbols import Msun
 
 from syncretize.grid_io import GridFile
 from syncretize.parser import Parser, load_params
@@ -195,7 +196,7 @@ if __name__ == "__main__":
     }
 
     # Parameter ranges
-    cosine_inclination_range = [0.09, 1.0]
+    cosine_inclination_range = [0.09, 0.98]
     spin_range = [0.0, 0.998]
 
     # Set up the command line arguments
