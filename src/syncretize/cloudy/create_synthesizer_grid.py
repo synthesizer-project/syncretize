@@ -155,9 +155,10 @@ def create_empty_grid(
         data=incident_grid.axes,
     )
 
-    # Copy over the model metadata, and everything recorded about how the
-    # incident grid was made
+    # Copy over the model metadata
     out_grid.write_model_metadata(incident_grid._model_metadata)
+
+    # Copy over everything recorded about how the incident grid was made
     out_grid.copy_provenance(incident_grid.grid_filename)
 
     # Get properties of the grid

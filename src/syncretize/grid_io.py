@@ -225,13 +225,10 @@ class GridFile:
         """
         self.hdf = h5py.File(self.filepath, self.mode)
         software = provenance.software()
-        for key, name in (
-            ("syncretize_version", "syncretize"),
-            # Existing grid consumers still use the pre-rename metadata key.
-            ("synthesizer_grids_version", "syncretize"),
-            ("synthesizer_version", "synthesizer"),
-        ):
-            self.hdf.attrs[key] = software.get(name, "unknown")
+        self.hdf.attrs["syncretize_version"] = software["syncretize"]
+        # Existing grid consumers still use the pre-rename metadata key.
+        self.hdf.attrs["synthesizer_grids_version"] = software["syncretize"]
+        self.hdf.attrs["synthesizer_version"] = software["synthesizer"]
         self.hdf.attrs["date_created"] = str(date.today())
         self._write_software(software)
         if self.param_file is not None:
