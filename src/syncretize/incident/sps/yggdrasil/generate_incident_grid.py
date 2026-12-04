@@ -206,7 +206,8 @@ def read_grid(input_dir, ver, fcov, model, grid_lam):
         add = "" if fcov == "1" else f"_fcov_{fcov}"
         name = f"nebular{add}"
         wavelength = lam * angstrom
-    else:
+
+    if fcov == "0":
         # incident spectra
         interp_spec = np.zeros((len(ages), len(metallicities), len(grid_lam)))
         for ii, _spec in enumerate(spec):
@@ -273,11 +274,16 @@ def setup(config_file, input_dir):
     input_dir = f"{input_dir}/yggdrasil"
 
     # Different forms of the IMFs
-    imf_type = {".1": "salpeter", ".2": "lognormal", "_kroupa_IMF": "kroupa"}
+    vers = np.array([".1", ".2", "_kroupa_IMF"])
+    imf_type = {
+        vers[0]: "salpeter",
+        vers[1]: "lognormal",
+        vers[2]: "kroupa",
+    }
     imf_masses = {
-        ".1": [50, 500],
-        ".2": [10, 1, 500],
-        "_kroupa_IMF": [0.1, 100],
+        vers[0]: [50, 500],
+        vers[1]: [10, 1, 500],
+        vers[2]: [0.1, 100],
     }
 
     model = {
@@ -293,9 +299,14 @@ def setup(config_file, input_dir):
     if fcov != "0":
         model.update({"sps_variant": f"POPIII-fcov_{fcov}"})
 
-    # Standardising the wavelength to the nebular grid: the pure stellar
-    # (incident) is resampled onto the fcov = 1 wavelengths, which can be
-    # done with minimal errors, as it is featureless
+    # Different gas covering fractions for nebular emission model
+    # We run the nebular emission first since that has the highest
+    # resolution in wavelengths.
+    # The pure stellar (incident) is resampled and can be done with
+    # minimal errors, as it is featureless
+
+    # Store the grid_lam wavelength from fcov = "1"
+    # Standardising the wavelength to the nebular grid
     lam = convertPOPIII(f"{input_dir}/PopIII{ver}_fcov_1_SFR_inst_Spectra")[3]
 
     return read_grid(input_dir, ver, fcov, model, lam * angstrom)
@@ -315,8 +326,8 @@ if __name__ == "__main__":
     # Unpack the arguments
     args = parser.parse_args()
 
-    # Download the data if necessary. The fcov = 1 data are always needed,
-    # since their wavelengths are used for every grid.
+    # Only make the grid chosen in the config file. The fcov = 1 data are
+    # always read, since their wavelengths are used for every grid.
     if args.download:
         ver, chosen_fcov = choices(args.config_file)
         for fcov in {"1", chosen_fcov}:
@@ -327,5 +338,5 @@ if __name__ == "__main__":
         generate_point,
         args.grid_dir,
         param_file=args.config_file,
-        cores=args.cores,
+        nprocs=args.num_procs,
     )

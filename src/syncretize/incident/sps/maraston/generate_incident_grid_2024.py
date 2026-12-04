@@ -98,11 +98,8 @@ def read_grid(model, rotation, model_type, imf, input_dir):
             "metallicities": metallicities * dimensionless,
         },
         wavelength=lam,
-        outputs={"incident": Output(units=erg / s / Hz)},
+        outputs={"incident": Output(units=erg / s / Hz)},  # check this unit
         alt_axes=("log10ages", "metallicities"),
-        # A dictionary with Boolean values for each axis, where True
-        # indicates that the attribute should be interpolated in
-        # logarithmic space.
         log_on_read={"ages": True, "metallicities": False},
         weight="initial_masses",
         data={"outputs": {"incident": spec}},
@@ -129,7 +126,7 @@ def setup(config_file, input_dir):
         config_file, model_keys=["imf_type", "rotation", "model_type"]
     )
 
-    # The model chosen in the config file
+    # Only make the grid chosen in the config file
     rotation_codes = {0.0: "00", 0.4: "40"}
     rotation = rotation_codes[
         get_choice(config.model, "rotation", rotation_codes)
@@ -185,5 +182,5 @@ if __name__ == "__main__":
         generate_point,
         args.grid_dir,
         param_file=args.config_file,
-        cores=args.cores,
+        nprocs=args.num_procs,
     )

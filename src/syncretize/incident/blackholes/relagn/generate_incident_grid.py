@@ -139,6 +139,7 @@ def compute_single_spectrum(
     Returns:
         lnu (NDArray): The computed SED in wavelength order.
     """
+    # Re-instantiate the physics object inside the worker process
     dagn = relagn(
         a=spin,
         cos_inc=cos_inc,
@@ -217,6 +218,7 @@ def setup(config_file, input_dir=None):
         else:
             rad_efficiencies = np.array(parameters["radiative_efficiencies"])
             spin = np.array([invert_spin(eta) for eta in rad_efficiencies])
+            print(f"spin={spin} for rad_efficiencies={rad_efficiencies}")
     else:
         spin = np.array(parameters["spins"])
 
@@ -253,7 +255,8 @@ def setup(config_file, input_dir=None):
     axes = {name: v * axes_units[name] for name, v in axes_values.items()}
 
     # initialise default model, to get wavelength grid
-    lam = relagn().wave_grid[::-1] * Angstrom
+    dagn = relagn()
+    lam = dagn.wave_grid[::-1] * Angstrom
 
     if "spins" not in parameters:
         if np.atleast_1d(rad_efficiencies).size > 1:
@@ -312,11 +315,18 @@ def generate_point(spec, index):
 
 
 if __name__ == "__main__":
+    """
+    Create incident AGN spectra assuming the RELAGN model.
+    """
+
     # Set up the command line arguments
     parser = Parser(description="RELAGN AGN model creation.")
 
     # parameter file to use
     parser.add_argument("--config-file", type=str, required=True)
+
+    # number of processes to use
+    parser.set_defaults(num_procs=8)
 
     # get the arguments
     args = parser.parse_args()
@@ -326,5 +336,5 @@ if __name__ == "__main__":
         generate_point,
         args.grid_dir,
         param_file=args.config_file,
-        cores=args.cores,
+        nprocs=args.num_procs,
     )

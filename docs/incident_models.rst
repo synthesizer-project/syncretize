@@ -161,7 +161,7 @@ Add ``--download`` only for BC03, BC03 2016, BPASS or Yggdrasil. Other scripts n
 manually obtained files in the model-specific directory beneath
 ``--input-dir``.
 
-Every SPS script computes its grid point by point, and ``--cores N``
+Every SPS script computes its grid point by point, and ``--num-procs N``
 computes the points in ``N`` processes (default 1).
 
 Black-hole and AGN models
@@ -185,7 +185,7 @@ Black-hole and AGN models
      - ``relagn/generate_incident_grid.py``
      - Mass, accretion rate, spin/efficiency, optional inclination
      - RELAGN and XSPEC
-     - External setup. Parallel generation through ``--cores``.
+     - External setup. Parallel generation through ``--num-procs``.
    * - RELQSO
      - ``relqso/generate_incident_grid.py``
      - Mass, accretion rate, spin, optional inclination

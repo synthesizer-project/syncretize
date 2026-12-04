@@ -23,7 +23,7 @@ from syncretize.incident.builder import (
     build_grid,
     table_point,
 )
-from syncretize.incident.sps.utils import get_model_filename, read_bc03
+from syncretize.incident.sps.utils import convertBC03, get_model_filename
 from syncretize.parser import Parser, load_params
 
 
@@ -106,8 +106,6 @@ def setup(config_file, input_dir):
     synthesizer_model_name = get_model_filename(model)
     print(synthesizer_model_name)
 
-    # The downloaded data are in <input_dir>/bc03, which holds the bc03
-    # release directory
     input_dir = f"{input_dir}/bc03"
 
     # Define base path
@@ -123,7 +121,7 @@ def setup(config_file, input_dir):
         "bc2003_hr_m172_chab_ssp.ised_ASCII",
     ]
 
-    out = read_bc03([basepath + s for s in files])
+    out = convertBC03([basepath + s for s in files])
 
     metallicities = out[1]
 
@@ -190,5 +188,5 @@ if __name__ == "__main__":
         generate_point,
         args.grid_dir,
         param_file=args.config_file,
-        cores=args.cores,
+        nprocs=args.num_procs,
     )

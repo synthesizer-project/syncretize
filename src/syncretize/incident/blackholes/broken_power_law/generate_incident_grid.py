@@ -86,6 +86,7 @@ def setup(config_file, input_dir=None):
     parameters = {**config.constants, **config.axes}
 
     model_name = config.model["grid_name"]
+    # define indices. Where this is a single value implies this is fixed.
     indices = [parameters[f"alpha{i}"] for i in (1, 2, 3)]
     edges_lam = np.array(parameters["edges"]) * Angstrom
 
@@ -174,5 +175,5 @@ if __name__ == "__main__":
         generate_point,
         args.grid_dir,
         param_file=args.config_file,
-        cores=args.cores,
+        nprocs=args.num_procs,
     )

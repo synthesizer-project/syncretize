@@ -2,12 +2,21 @@ import gzip
 import os
 import re
 import shutil
+import sys
 import tarfile
 from urllib.parse import parse_qs, quote, urlparse
 
 import numpy as np
 import requests
 from tqdm import tqdm
+
+# import function from incident_utils module
+# allow it to see anything two folders up so that grid_utils and
+# incident_utils can be accessed
+sys.path.append(os.path.join(os.path.dirname(__file__), "../.."))
+# import incident_utils
+
+# __tag__ = incident_utils.__tag__
 
 
 def get_model_filename(model, axis_name=None):
@@ -123,94 +132,141 @@ def extract_gzipped_tables(archive, directory, prefixes):
     return written
 
 
-def _read_bc03_record(file, rest):
+def readBC03Array(file, lastLineFloat=None):
+    """Read a record from bc03 ascii file. The record starts with the
+       number of elements N and is followed by N numbers. The record may
+       or may not start within a line, i.e. a line need not necessarily
+       start with a record.
+    Parameters:
+    ----------------------------------------------------------------------
+    file: handle on open bc03 ascii file
+    lastLineFloat: still open line from last line read, in case of a
+                   record starting mid-line.
+    Returns array, lastLine, where:
+    ----------------------------------------------------------------------
+    array = The array values read from the file
+    lastLine = The remainder of the last line read (in floating format),
+               for continued reading of the file
     """
-    Read one record of a BC03 ASCII table.
 
-    A record is a count N followed by N numbers. It may start part way
-    through a line and run over several.
+    if lastLineFloat is None or len(lastLineFloat) == 0:
+        # Nothing in last line, so read next line
+        line = file.readline()
+        lineStr = line.split()
+        lastLineFloat = [float(x) for x in lineStr]
+    # Read array 'header' (i.e. number of elements)
+    arrayCount = int(lastLineFloat[0])  # Length of returned array
+    array = np.empty(arrayCount)  # Initialise the array
+    lastLineFloat = lastLineFloat[1 : len(lastLineFloat)]
+    iA = 0  # Running array index
+    while True:  # Read numbers until array is full
+        for iL in range(0, len(lastLineFloat)):  # Loop numbers in line
+            array[iA] = lastLineFloat[iL]
+            iA = iA + 1
+            if iA >= arrayCount:  # Array is full so return
+                return array, lastLineFloat[iL + 1 :]
+        line = file.readline()  # Went through the line so get the next one
+        lineStr = line.split()
+        lastLineFloat = [float(x) for x in lineStr]
 
-    Args:
-        file (file)
-            The open table.
-        rest (list of float)
-            The numbers left on the last line read.
 
-    Returns:
-        numpy.ndarray
-            The record's numbers.
-        list of float
-            The numbers left on the last line read.
+def convertBC03(files=None):
+    """Convert BC03 outputs
+    Parameters (user will be prompted for those if not present):
+    ----------------------------------------------------------------------
+    files: list of each BC03 SED ascii file, typically named
+           bc2003_xr_mxx_xxxx_ssp.ised_ASCII
     """
-    if not rest:
-        rest = [float(x) for x in file.readline().split()]
-    count, rest = int(rest[0]), rest[1:]
-    values = []
-    while len(values) + len(rest) < count:
-        values += rest
-        rest = [float(x) for x in file.readline().split()]
-    used = count - len(values)
-    return np.array(values + rest[:used]), rest[used:]
 
+    # Prompt user for files if not provided
+    if files is None:
+        print(
+            "Please write the model to read",
+        )
+        files = []
+        while True:
+            filename = input("filename >")
+            if filename == "":
+                break
+            files.append(filename)
+        print("ok checking now")
+        if not len(files):
+            print("No BC03 files given, nothing do to")
+            return
 
-def read_bc03(files):
-    """
-    Read BC03 SSP spectra from their ASCII tables (*.ised_ASCII).
+    # Initialise
+    ageBins = None
+    lambdaBins = None
+    metalBins = [None] * len(files)
+    seds = np.array([[[None]]])
 
-    Args:
-        files (list of str)
-            One table per metallicity.
+    print("Reading BC03 files and converting...")
+    # Loop SED tables for different metallicities
+    for iFile, fileName in enumerate(files):
+        print("Converting file ", fileName)
+        file = open(fileName, "r")
+        # file = gzip.open(f'{fileName}.gz', 'rb')
 
-    Returns:
-        numpy.ndarray
-            The spectra, [metallicity, age, wavelength], in Lsol/AA/Msol.
-        numpy.ndarray
-            The metallicities.
-        numpy.ndarray
-            The ages (yr).
-        numpy.ndarray
-            The wavelengths (AA).
-
-    Raises:
-        ValueError
-            If the tables' ages or wavelengths differ, or a spectrum has
-            the wrong length.
-    """
-    ages = lams = None
-    metallicities, seds = [], []
-    for path in files:
-        print("Converting file", path)
-        with open(path) as file:
-            file_ages, rest = _read_bc03_record(file, [])
-            if ages is None:
-                ages = file_ages
-            elif not np.array_equal(file_ages, ages):
-                raise ValueError(f"{path}: age bins differ from {files[0]}")
-
-            # Five header lines; the last holds the metallicity
-            for _ in range(5):
-                line = file.readline()
-            metallicities.append(
-                float(re.search(r"Z=([0-9]+\.?[0-9]*)", line).group(1))
+        ages, lastLine = readBC03Array(file)  # Read age bins
+        nAge = len(ages)
+        print("Number of ages: %s" % nAge)
+        if ageBins is None:
+            ageBins = ages
+            seds.resize(
+                (seds.shape[0], len(ageBins), seds.shape[2]), refcheck=False
             )
+        if not np.array_equal(ages, ageBins):  # check for consistency
+            raise ValueError(
+                "Age bins are not identical everywhere: cancelling conversion"
+            )
+        # Read four (five ?) useless lines
+        line = file.readline()
+        line = file.readline()
+        line = file.readline()
+        line = file.readline()
+        line = file.readline()
 
-            file_lams, rest = _read_bc03_record(file, rest)
-            if lams is None:
-                lams = file_lams
-            elif not np.array_equal(file_lams, lams):
-                raise ValueError(f"{path}: wavelengths differ from {files[0]}")
+        print(line)
+        # These last three lines are identical and contain the metallicity
+        (jmetal,) = re.search(r"Z=([0-9]+\.?[0-9]*)", line).groups()
+        metalBins[iFile] = eval(jmetal)
+        seds.resize(
+            (len(metalBins), seds.shape[1], seds.shape[2]), refcheck=False
+        )
+        # Read wavelength bins
+        lambdas, lastLine = readBC03Array(file, lastLineFloat=lastLine)
+        if lambdaBins is None:  # Write wavelengths to sed file
+            lambdaBins = lambdas
+            seds.resize(
+                (seds.shape[0], seds.shape[1], len(lambdaBins)), refcheck=False
+            )
+        if not np.array_equal(lambdas, lambdaBins):  # check for consistency
+            raise ValueError(
+                "Wavelength bins are not identical everywhere: cancelling "
+                "conversion"
+            )
+        # Read luminosities
+        for iAge in range(0, nAge):
+            lums, lastLine = readBC03Array(file, lastLineFloat=lastLine)
+            if len(lums) != len(lambdaBins):
+                raise ValueError(
+                    "Inconsistent number of wavelength bins in BC03"
+                )
+            # Read useless array
+            tmp, lastLine = readBC03Array(file, lastLineFloat=lastLine)
+            seds[iFile, iAge] = lums
+            progress = (iAge + 1) / nAge
+            sys.stdout.write(
+                "\rProgress: [{0:50s}] {1:.1f}%".format(
+                    "#" * int(progress * 50), progress * 100
+                )
+            )
+        print(" ")
+        lastLine = None
 
-            sed = np.empty((len(ages), len(lams)))
-            for i in range(len(ages)):
-                lums, rest = _read_bc03_record(file, rest)
-                if len(lums) != len(lams):
-                    raise ValueError(
-                        f"{path}: age {i} has {len(lums)} wavelengths, "
-                        f"not {len(lams)}"
-                    )
-                sed[i] = lums
-                # Each spectrum is followed by a record we don't need
-                _, rest = _read_bc03_record(file, rest)
-            seds.append(sed)
-
-    return np.array(seds), np.array(metallicities), ages, lams
+    return (
+        np.array(seds, dtype=np.float64),
+        np.array(metalBins, dtype=np.float64),
+        np.array(ageBins, dtype=np.float64),
+        np.array(lambdaBins, dtype=np.float64),
+    )

@@ -84,7 +84,8 @@ def setup(config_file, input_dir=None):
     axes = {name: v * axes_units[name] for name, v in axes_values.items()}
 
     # initialise default model, to get wavelength grid
-    lam = relagn().wave_grid[::-1] * Angstrom
+    dagn = relagn()
+    lam = dagn.wave_grid[::-1] * Angstrom
 
     return GridSpec(
         grid_name=model_name,
@@ -126,6 +127,10 @@ def generate_point(spec, index):
 
 
 if __name__ == "__main__":
+    """
+    Create incident AGN spectra assuming the RELQSO model.
+    """
+
     # Set up the command line arguments
     parser = Parser(description="RELQSO AGN model creation.")
 
@@ -140,5 +145,5 @@ if __name__ == "__main__":
         generate_point,
         args.grid_dir,
         param_file=args.config_file,
-        cores=args.cores,
+        nprocs=args.num_procs,
     )

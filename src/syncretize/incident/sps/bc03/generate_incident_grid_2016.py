@@ -28,7 +28,7 @@ from syncretize.incident.builder import (
     build_grid,
     table_point,
 )
-from syncretize.incident.sps.utils import get_model_filename, read_bc03
+from syncretize.incident.sps.utils import convertBC03, get_model_filename
 from syncretize.parser import Parser, get_choice, load_params
 
 
@@ -215,7 +215,7 @@ def setup(config_file, input_dir):
         f"bc2003_{variant_code}_m82_{imf_code}_ssp.ised_ASCII",
     ]
 
-    out = read_bc03([input_dir + "/" + s for s in files])
+    out = convertBC03([input_dir + "/" + s for s in files])
 
     metallicities = out[1]
 
@@ -320,5 +320,5 @@ if __name__ == "__main__":
         generate_point,
         args.grid_dir,
         param_file=args.config_file,
-        cores=args.cores,
+        nprocs=args.num_procs,
     )

@@ -125,8 +125,7 @@ def setup(config_file, input_dir):
     # open the config file (Maraston 2005 has nothing to choose)
     load_params(config_file)
 
-    # Define the model metadata (the only variant: Salpeter, red horizontal
-    # branch)
+    # Define the model metadata
     model = {
         "sps_name": "maraston05",
         "sps_version": False,
@@ -185,5 +184,5 @@ if __name__ == "__main__":
         generate_point,
         args.grid_dir,
         param_file=args.config_file,
-        cores=args.cores,
+        nprocs=args.num_procs,
     )

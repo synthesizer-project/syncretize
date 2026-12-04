@@ -147,6 +147,10 @@ def read_single_alpha_grid(original_model_name, input_dir, ae="+00", bs="bin"):
     na = len(ages)
 
     # set up outputs
+    log10_specific_ionising_lum = {}
+    for ion in ["HI", "HeII"]:
+        log10_specific_ionising_lum[ion] = np.zeros((na, nmetal))
+
     spectra = np.zeros((na, nmetal, len(wavelengths)))
 
     for imetal, metal in enumerate(metallicities):
@@ -244,6 +248,10 @@ def read_full_grid(original_model_name, input_dir, bs="bin"):
     nae = len(alpha_enhancements)
 
     # set up outputs
+    log10_specific_ionising_lum = {}
+    log10_specific_ionising_lum["HI"] = np.zeros((na, nmetal, nae))
+    log10_specific_ionising_lum["HeII"] = np.zeros((na, nmetal, nae))
+
     spectra = np.zeros((na, nmetal, nae, len(wavelengths)))
 
     for imetal, metal in enumerate(metallicities):
@@ -394,5 +402,5 @@ if __name__ == "__main__":
         generate_point,
         args.grid_dir,
         param_file=args.config_file,
-        cores=args.cores,
+        nprocs=args.num_procs,
     )

@@ -112,7 +112,7 @@ def setup(config_file, input_dir):
     # open the config file and extract parameters
     config = load_params(config_file, model_keys=["imf_type"])
 
-    # The IMF chosen in the config file
+    # Only make the grid chosen in the config file
     imf = get_choice(config.model, "imf_type", ["salpeter", "kroupa"])
 
     # Define the model metadata
@@ -155,5 +155,5 @@ if __name__ == "__main__":
         generate_point,
         args.grid_dir,
         param_file=args.config_file,
-        cores=args.cores,
+        nprocs=args.num_procs,
     )

@@ -17,7 +17,7 @@ A point is the smallest piece of the grid a model computes at once: FSPS
 computes every age for one metallicity, so its point axis is metallicity and
 ages come back as a block; a table model reads everything at once, so it has
 no point axes and a single point. ``build_grid`` loops over the points, in
-parallel with ``cores`` processes when there is more than one, and writes the
+parallel with ``nprocs`` processes when there is more than one, and writes the
 grid with ``GridFile``.
 """
 
@@ -128,7 +128,7 @@ def _generate(generate_point, spec, index):
 
 
 def build_grid(
-    spec, generate_point, grid_dir, param_file=None, cores=1, verbose=True
+    spec, generate_point, grid_dir, param_file=None, nprocs=1, verbose=True
 ):
     """Compute every point of a grid and write it.
 
@@ -143,7 +143,7 @@ def build_grid(
             The directory to write the grid to.
         param_file (str, optional)
             The parameter file, stored in the grid's ``ParameterFile`` group.
-        cores (int)
+        nprocs (int)
             The number of processes to compute points with. Points are
             independent, so any number works; only models with more than one
             point gain from more than one.
@@ -164,13 +164,13 @@ def build_grid(
 
     todo = list(points(spec))
     if verbose:
-        print(f"{spec.grid_name}: {len(todo)} points on {cores} core(s)")
+        print(f"{spec.grid_name}: {len(todo)} points on {nprocs} process(es)")
     work = partial(_generate, generate_point, spec)
-    if cores > 1 and len(todo) > 1:
+    if nprocs > 1 and len(todo) > 1:
         # spawn rather than fork, which can deadlock once numpy or HDF5 have
         # started threads; generate_point must therefore be importable
         context = multiprocessing.get_context("spawn")
-        with context.Pool(min(cores, len(todo))) as pool:
+        with context.Pool(min(nprocs, len(todo))) as pool:
             results = pool.imap_unordered(work, todo)
             _fill(spec, arrays, results, len(todo), verbose)
     else:

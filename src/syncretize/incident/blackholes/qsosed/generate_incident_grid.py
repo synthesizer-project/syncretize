@@ -60,14 +60,15 @@ def setup(config_file, input_dir=None):
         read_parameters(config_file)
     )
 
+    if not isotropic:
+        axes_values["cosine_inclinations"] = cosine_inclination
+
     # Set log_on_read, i.e. which axes should be logged when extracted
+    # cosine_inclination is set later
     log_on_read = {
         "masses": True,
         "accretion_rates_eddington": True,
     }
-    if not isotropic:
-        axes_values["cosine_inclinations"] = cosine_inclination
-        log_on_read["cosine_inclinations"] = False
 
     # Model defintion dictionary
     model = {
@@ -80,7 +81,11 @@ def setup(config_file, input_dir=None):
     axes = {name: v * axes_units[name] for name, v in axes_values.items()}
 
     # initialise default model, to get wavelength grid
-    lam = relagn().wave_grid[::-1] * Angstrom
+    dagn = relagn()
+    lam = dagn.wave_grid[::-1] * Angstrom
+
+    if not isotropic:
+        log_on_read["cosine_inclinations"] = False
 
     return GridSpec(
         grid_name=model_name,
@@ -135,6 +140,7 @@ def generate_point(spec, index):
     # normalising every spectra to unit
     if isotropic:
         spec_ = qsosed_lnu(cosine_inclination)
+        # determine the boloe
         bolometric_luminosity = -trapezoid(spec_, nu_hz)
         return {"incident": spec_ / bolometric_luminosity}
 
@@ -151,6 +157,10 @@ def generate_point(spec, index):
 
 
 if __name__ == "__main__":
+    """
+    Create incident AGN spectra assuming the QSOSED model.
+    """
+
     # Set up the command line arguments
     parser = Parser(description="QSOSED AGN model creation.")
 
@@ -165,5 +175,5 @@ if __name__ == "__main__":
         generate_point,
         args.grid_dir,
         param_file=args.config_file,
-        cores=args.cores,
+        nprocs=args.num_procs,
     )
