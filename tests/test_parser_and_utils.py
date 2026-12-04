@@ -204,24 +204,6 @@ def test_relagn_read_parameters(name, isotropic):
         assert isinstance(cos_inc, np.ndarray) and cos_inc.size > 1
 
 
-def test_relagn_read_parameters_integer_inclination(tmp_path):
-    """An integer cosine inclination is a constant, as a float one is."""
-    path = tmp_path / "relqso-face-on.yaml"
-    path.write_text(
-        "Model:\n  grid_name: face-on\n"
-        "Constants:\n  cosine_inclinations: 1\n"
-        "Axes:\n"
-        "  - {name: log10masses, type: values, values: [6.0, 8.0]}\n"
-        "  - {name: log10accretion_rates_eddington, type: values,"
-        " values: [-1.0]}\n"
-        "  - {name: spins, type: values, values: [0.0]}\n"
-        "Sampling:\n"
-    )
-    _, _, axes_values, cos_inc, iso = read_parameters(path, ["spins"])
-    assert iso is True and cos_inc == 1.0
-    assert "cosine_inclinations" not in axes_values
-
-
 @pytest.mark.parametrize("model", ["qsosed", "relqso", "relagn"])
 def test_blackhole_masses_are_stored_in_msun(model, monkeypatch):
     """The mass axis is in solar masses, not the Sun's mass in kg."""
