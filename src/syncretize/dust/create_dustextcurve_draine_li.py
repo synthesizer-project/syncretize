@@ -6,9 +6,10 @@ Parse Draine's Sil_81, Gra_81, PAHion_30 and PAHneu_30 tables and compute,
 on a grid of grain-size distribution parameters, the mass opacity of each
 material listed in a YAML parameter file,
 
-    kappa(lam) = integral pi a^2 Q(a, lam) n(a) da    (cm^2 per g of dust),
+    kappa(lam) = integral pi a^2 Q(a, lam) (dn/da) da    (cm^2 per g of dust),
 
-with n(a) normalised to one gram of dust over the radii where Q is tabulated.
+with dn/da normalised to one gram of dust over the radii where Q is
+tabulated.
 
 Truncation to the optical table's radii (silicate, graphite: 0.001 - 10 um;
 PAHs: 3.548e-4 - 0.01 um): Q is never extrapolated in radius. Any part of a
@@ -47,8 +48,11 @@ parameter_files/dust/create_dustextcurve_draine_li_template.yaml for every
 key. Shapes:
   - lognormal: axes (grain_size, grain_size_sigma). The lognormal is
     defined in number,
-        n(a) = M0 / (sqrt(2 pi) sigma a) exp(-(ln a - mu)^2 / (2 sigma^2)),
-    with sigma = grain_size_sigma, its width in ln(a). The grain_size axis
+        dn/da = N / (sqrt(2 pi) sigma a) exp(-(ln a - mu)^2 / (2 sigma^2)),
+    with sigma = grain_size_sigma, its width in ln(a). N = integral (dn/da) da
+    is the total number of grains of the untruncated lognormal, set so that
+    the grains within the optical table's radii have a total mass of one
+    gram, which makes kappa an opacity per gram of dust. The grain_size axis
     is its mass-median radius a_m (micron), so
     mu = ln(a_m / 1 micron) - 3 sigma^2 and the number-median radius is
     a_n = e^mu = a_m exp(-3 sigma^2). Cells with (to double precision) none
@@ -163,7 +167,7 @@ RADIUS_AXES = {"grain_size", "grain_size_min", "grain_size_max"}
 AXIS_DESCRIPTIONS = {
     "grain_size": (
         "Mass-median grain radius a_m of the lognormal (micron). The "
-        "lognormal is defined in number, n(a) propto (1/a) exp(-(ln a - "
+        "lognormal is defined in number, dn/da propto (1/a) exp(-(ln a - "
         "mu)^2 / (2 sigma^2)) with sigma = grain_size_sigma, so "
         "mu = ln(a_m / 1 micron) - 3 sigma^2 and the number-median radius "
         "is a_n = e^mu = a_m exp(-3 sigma^2)"
@@ -1013,10 +1017,13 @@ def write_grid(
     }
     if results["shape"] == "lognormal":
         model["lognormal_definition"] = (
-            "n(a) = M0 / (sqrt(2 pi) sigma a) exp(-(ln a - mu)^2 / "
+            "dn/da = N / (sqrt(2 pi) sigma a) exp(-(ln a - mu)^2 / "
             "(2 sigma^2)); axis grain_size is the mass-median radius a_m "
             "and axis grain_size_sigma is sigma, so "
-            "mu = ln(a_m / 1 micron) - 3 sigma^2"
+            "mu = ln(a_m / 1 micron) - 3 sigma^2; N = integral (dn/da) da is "
+            "the total number of grains of the untruncated lognormal, set "
+            "so that the grains within the optical table's radii have a "
+            "total mass of one gram"
         )
     else:
         model["power"] = results["power"]
