@@ -110,7 +110,8 @@ def test_cloudy_grid_carries_its_incident_grids_provenance(tmp_path):
     # A Cloudy grid made from it and two Cloudy parameter files
     cloudy = [tmp_path / "base.yaml", tmp_path / "extra.yaml"]
     cloudy[0].write_text("cloudy_version: c23.01\n")
-    cloudy[1].write_text("hydrogen_density: 100.0\n")
+    # Stored as written, Windows line endings and all
+    cloudy[1].write_bytes(b"hydrogen_density: 100.0\r\n")
     grid = GridFile(str(tmp_path / "cloudy.hdf5"))
     grid.copy_provenance(incident.filepath)
     grid.write_cloudy_metadata({"cloudy_version": "c23.01"}, cloudy)
@@ -122,6 +123,6 @@ def test_cloudy_grid_carries_its_incident_grids_provenance(tmp_path):
         assert {"Model", "ParameterFile", "Software"} <= set(copied)
         files = hdf["CloudyParams/files"]
         assert [files[n][()].decode() for n in ("0", "1")] == [
-            path.read_text() for path in cloudy
+            path.read_bytes().decode() for path in cloudy
         ]
         assert files["1"].attrs["path"] == str(cloudy[1].resolve())
