@@ -42,6 +42,26 @@ def resolve_param_file(param_file, param_dir=None):
     return candidates[1] if param_dir is not None else candidates[-1]
 
 
+def resolve_linelist(linelist):
+    """
+    Find a line list: the path as given, else the one of that name shipped
+    with syncretize (e.g. linelist-standard.dat).
+
+    Arguments:
+        linelist (str or Path)
+            path or name of the line list
+
+    Returns:
+        path (Path)
+            path to the line list (the path as given if neither exists, so
+            the error names it)
+    """
+    if Path(linelist).is_file():
+        return Path(linelist)
+    shipped = Path(__file__).parent / linelist
+    return shipped if shipped.is_file() else Path(linelist)
+
+
 def get_cloudy_params(param_file="c23.01-test", param_dir=None):
     """
     Read parameters from a yaml parameter file
@@ -159,3 +179,38 @@ def get_grid_props_cloudy(axes, axes_values, verbose=True):
         print(index_list)
 
     return n_axes, shape, n_models, mesh, model_list, index_list
+
+
+#: The Cloudy config key of the ionising luminosity threshold
+THRESHOLD_KEY = "ionising_luminosity_threshold"
+
+
+def below_ionising_threshold(incident_grid_file, threshold):
+    """Which incident points have too few ionising photons to run Cloudy on.
+
+    Cloudy can fail on (and has nothing to do for) an incident spectrum with
+    almost no ionising photons, so points whose log10 specific ionising
+    luminosity of HI is below the threshold aren't run.
+
+    Args:
+        incident_grid_file (str)
+            The incident grid.
+        threshold (float)
+            The lowest log10_specific_ionising_luminosity/HI run (the Cloudy
+            config's ionising_luminosity_threshold), or None for none.
+
+    Returns:
+        numpy.ndarray of bool
+            True at each incident grid point below the threshold.
+    """
+    import h5py
+
+    with h5py.File(incident_grid_file, "r") as hf:
+        # Not every incident grid has Q (e.g. Yggdrasil's nebular ones):
+        # without a threshold it isn't needed
+        if threshold is None:
+            shape = [len(hf["axes"][axis]) for axis in hf.attrs["axes"]]
+            return np.zeros(shape, dtype=bool)
+        log10_q = hf["log10_specific_ionising_luminosity/HI"][...]
+    # A point with no ionising photons at all is -inf (or NaN)
+    return ~(log10_q >= float(threshold))
