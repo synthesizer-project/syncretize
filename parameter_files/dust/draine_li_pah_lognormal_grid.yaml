@@ -2,7 +2,7 @@
 # optical tables only cover 3.548e-4 - 0.01 micron (see
 # untruncated_mass_fraction in the grid).
 Model:
-  grid_name: dust_extcurve_draine_li_pah_lognormal_grid
+  grid_name: dust-extcurve-draine-li-pah-lognormal-grid
   shape: lognormal
   materials: [pah_ionised, pah_neutral]
 Constants:

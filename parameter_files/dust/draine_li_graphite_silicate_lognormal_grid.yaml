@@ -2,7 +2,7 @@
 # kappa(lam; grain_size, grain_size_sigma). grain_size has 20 points per
 # decade, which keeps interpolation errors to at most ~0.5%.
 Model:
-  grid_name: dust_extcurve_draine_li_graphite_silicate_lognormal_grid
+  grid_name: dust-extcurve-draine-li-graphite-silicate-lognormal-grid
   shape: lognormal
   materials: [silicate, graphite]
 Constants:
