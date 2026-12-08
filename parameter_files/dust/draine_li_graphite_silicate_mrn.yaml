@@ -1,7 +1,7 @@
 # MRN silicate/graphite: (0.001, 0.019) and (0.019, 0.25) are the previous
 # small/large bins; (0.001, 0.25) is the full range.
 Model:
-  grid_name: dust_extcurve_draine_li_graphite_silicate_mrn
+  grid_name: dust-extcurve-draine-li-graphite-silicate-mrn
   shape: powerlaw
   materials: [silicate, graphite]
 Constants:

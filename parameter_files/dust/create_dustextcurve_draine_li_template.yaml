@@ -16,7 +16,7 @@
 
 # Which model to make
 Model:
-  grid_name: dust_extcurve_draine_li_graphite_silicate_lognormal  # Name of the grid; it is written to <grid-dir>/<grid_name>.hdf5.
+  grid_name: dust-extcurve-draine-li-graphite-silicate-lognormal  # Name of the grid; it is written to <grid-dir>/<grid_name>.hdf5.
   shape: lognormal                # Size distribution. Options: lognormal (axes grain_size and grain_size_sigma) or powerlaw (axes grain_size_min and grain_size_max, needs Constants.power).
   materials: [silicate, graphite] # Materials of one family. Options: [silicate, graphite] (any of them) or [pah_ionised, pah_neutral] (any of them); the two families' tables cover different radii and wavelengths.
 
@@ -33,9 +33,12 @@ Constants:
 # interpolated in log by synthesizer.
 #
 # The lognormal is defined in number,
-#   n(a) = M0 / (sqrt(2 pi) sigma a) exp(-(ln a - mu)^2 / (2 sigma^2)),
+#   dn/da = N / (sqrt(2 pi) sigma a) exp(-(ln a - mu)^2 / (2 sigma^2)),
 # with sigma = grain_size_sigma, and grain_size is its mass-median radius a_m,
-# so mu = ln(a_m / 1 micron) - 3 sigma^2.
+# so mu = ln(a_m / 1 micron) - 3 sigma^2. N = integral (dn/da) da is the
+# total number of grains of the untruncated lognormal, set so that the grains
+# within the optical table's radii have a total mass of one gram (kappa is per
+# gram of dust).
 #
 # Power-law cells with grain_size_min >= grain_size_max, or whose range misses
 # the optical table, and lognormal cells with (to double precision) none of
