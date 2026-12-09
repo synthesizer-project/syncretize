@@ -39,6 +39,9 @@ Core layout
    |-- lines/
    |-- CloudyParams/
    |-- ParameterFile/
+   |-- Software/
+   |-- CloudyBuild/
+   |-- IncidentGrid/
    `-- log10_specific_ionising_luminosity/
 
 Only pieces needed by a particular grid must be present. ``GridFile`` writes
@@ -59,6 +62,41 @@ file verbatim, so a run can be reproduced with:
 New files record ``syncretize_version``. They also record the legacy
 ``synthesizer_grids_version`` key with the same value so existing grid
 catalogues and readers remain compatible.
+
+Provenance
+----------
+
+A grid records enough about how it was made to be remade from the file
+alone (see ``syncretize.provenance``):
+
+``Software``
+   The Python version, the platform and the version of each package that
+   shapes a grid (syncretize, synthesizer, numpy, scipy, h5py, unyt, astropy
+   and, when installed, fsps). When syncretize or synthesizer is run from a
+   git checkout, its full commit (``syncretize_commit``) and any changes not
+   yet committed, as a diff (the ``syncretize_diff`` dataset, empty if
+   none), so the exact code can be checked out again (new files git doesn't
+   track yet aren't in the diff, so add them first). Run from a checkout,
+   ``syncretize_version`` is worked out from git (the version file written
+   on installing goes out of date as commits are made). FSPS reads its data
+   in compiled code, so FSPS grids also record ``sps_home`` ($SPS_HOME) and
+   ``sps_home_commit`` (its git commit) in ``Model``; changes to $SPS_HOME
+   not yet committed aren't recorded.
+
+``CloudyParams`` (Cloudy grids)
+   The Cloudy parameters as attributes and, in ``files/0`` (and
+   ``files/1`` for an extra parameter file superseding it), the parameter
+   files verbatim, each with its ``path``.
+
+``CloudyBuild`` (Cloudy grids)
+   The Cloudy ``version`` and its ``date``, read from one of the models'
+   outputs.
+
+``IncidentGrid`` (Cloudy grids)
+   A copy of the incident grid's provenance (its root attributes and its
+   ``Model``, ``ParameterFile`` and ``Software`` groups), with its ``file``
+   name and ``sha256``, so a Cloudy grid can be remade, incident grid and
+   all, from itself alone.
 
 Required for an incident spectral grid
 --------------------------------------
