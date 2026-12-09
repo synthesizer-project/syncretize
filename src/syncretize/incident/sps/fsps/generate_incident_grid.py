@@ -18,6 +18,7 @@ from syncretize.incident.sps.fsps_utils import (
     check_fsps_model,
     check_fsps_version,
     fsps_libraries,
+    sps_home,
 )
 from syncretize.incident.sps.utils import get_model_filename
 from syncretize.parser import Parser, get_choice, load_params
@@ -66,6 +67,7 @@ def generate_grid(model):
     libraries = fsps_libraries(sp, config.model.get("libraries"))
     model["fsps_libraries"] = ",".join(libraries)
     model["sps_variant"] = "".join(libraries[:2])
+    model.update(sps_home())
     print(model["sps_variant"])
 
     # generate the synthesizer_model_name
