@@ -24,7 +24,6 @@ reading (with an audit hook, see ``record_reads``), so the incident models
 don't each have to say what they read.
 """
 
-import functools
 import hashlib
 import importlib
 import importlib.metadata
@@ -185,7 +184,6 @@ def _git(directory, *args):
     return result.stdout if result.returncode == 0 else None
 
 
-@functools.lru_cache(maxsize=None)
 def checkout(name):
     """A package's git commit and uncommitted changes, if run from git.
 
@@ -262,7 +260,6 @@ def version(name):
         return f"{installed} ({commit})" if installed else commit
 
 
-@functools.lru_cache(maxsize=None)
 def software():
     """Everything ``Software`` records (see the module docstring).
 
