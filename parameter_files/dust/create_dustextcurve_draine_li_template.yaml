@@ -1,0 +1,66 @@
+# Template parameter file for src/syncretize/dust/create_dustextcurve_draine_li.py
+# (Draine & Li dust mass opacities from Draine's optical tables).
+#
+# Every key is listed with what it does and its allowed values; copy this file
+# and edit it to make a grid.
+#
+#   python src/syncretize/dust/create_dustextcurve_draine_li.py \
+#       --config-file parameter_files/dust/create_dustextcurve_draine_li_template.yaml \
+#       --grid-dir <grid-dir> --input-dir <input-dir> [--download]
+#
+# The optical tables are read from <input-dir>/draine_li; --download fetches
+# any that are missing.
+#
+# Every section must be present, but may be left blank. Unknown keys stop
+# the script with an error.
+
+# Which model to make
+Model:
+  grid_name: dust-extcurve-draine-li-graphite-silicate-lognormal  # Name of the grid; it is written to <grid-dir>/<grid_name>.hdf5.
+  shape: lognormal                # Size distribution. Options: lognormal (axes grain_size and grain_size_sigma) or powerlaw (axes grain_size_min and grain_size_max, needs Constants.power).
+  materials: [silicate, graphite] # Materials of one family. Options: [silicate, graphite] (any of them) or [pah_ionised, pah_neutral] (any of them); the two families' tables cover different radii and wavelengths.
+
+# Fixed parameters
+Constants:
+  densities:                      # (Required) Density in g cm^-3 of every material in Model.materials, and no others. The released grids use silicate 3.5, graphite, pah_ionised and pah_neutral 2.24.
+    silicate: 3.5
+    graphite: 2.24
+  # power: -3.5                   # powerlaw only (required): dn/da propto a^power on [grain_size_min, grain_size_max]. -3.5 is MRN.
+  n_a_int: 500                    # (Optional, default 500) Log-spaced grain-radius integration points per material.
+
+# Grid axes: (grain_size, grain_size_sigma) for lognormal, (grain_size_min,
+# grain_size_max) for powerlaw, in that order. Radii are in micron and
+# interpolated in log by synthesizer.
+#
+# The lognormal is defined in number,
+#   dn/da = N / (sqrt(2 pi) sigma a) exp(-(ln a - mu)^2 / (2 sigma^2)),
+# with sigma = grain_size_sigma, and grain_size is its mass-median radius a_m,
+# so mu = ln(a_m / 1 micron) - 3 sigma^2. N = integral (dn/da) da is the
+# total number of grains of the untruncated lognormal, set so that the grains
+# within the optical table's radii have a total mass of one gram (kappa is per
+# gram of dust).
+#
+# Power-law cells with grain_size_min >= grain_size_max, or whose range misses
+# the optical table, and lognormal cells with (to double precision) none of
+# their mass in the table are empty (NaN). A size distribution partly outside
+# the table's radii (silicate, graphite: 0.001 - 10 micron; PAHs:
+# 3.548e-4 - 0.01 micron) is cut off there and the rest rescaled to one gram;
+# the grid stores how much was cut off (untruncated_mass_fraction, or
+# integrated_grain_size_min/max).
+Axes:
+  - name: grain_size       # Mass-median grain radius of the lognormal (micron).
+    type: values         # How the axis is sampled. Options: values (an explicit list), linear-range or log-range (give min, max and n instead of values; both limits included).
+    values: [0.01, 0.1]  # The axis values, strictly increasing and positive.
+  - name: grain_size_sigma # Width of the lognormal in ln(a).
+    type: values         # How the axis is sampled. Options: values (an explicit list), linear-range or log-range (give min, max and n instead of values; both limits included).
+    values: [0.75]       # The axis values, strictly increasing and positive.
+  # For shape powerlaw use these two axes instead:
+  # - name: grain_size_min  # Lower radius cut-off of the power law (micron).
+  #   type: values
+  #   values: [0.005, 0.01, 0.03, 0.1]
+  # - name: grain_size_max  # Upper radius cut-off of the power law (micron).
+  #   type: values
+  #   values: [0.25, 1.0, 10.0]
+
+# Sobol sampling settings
+Sampling:  # (Not used: this script can't Sobol-sample its axes)

@@ -147,3 +147,9 @@ examples/cloudy/data/*
 
 # Ignore the version file
 src/syncretize/_version.py
+
+# Draine optical tables downloaded by create_dustextcurve_draine_li.py
+Sil_81.txt
+Gra_81.txt
+PAHion_30.txt
+PAHneu_30.txt
