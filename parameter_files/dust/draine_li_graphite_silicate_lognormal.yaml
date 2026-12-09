@@ -1,0 +1,18 @@
+# Lognormal silicate/graphite at two mass-median radii and one width
+# (the previous default small and large grains).
+Model:
+  grid_name: dust-extcurve-draine-li-graphite-silicate-lognormal
+  shape: lognormal
+  materials: [silicate, graphite]
+Constants:
+  densities:
+    silicate: 3.5
+    graphite: 2.24
+Axes:
+  - name: grain_size
+    type: values
+    values: [0.01, 0.1]
+  - name: grain_size_sigma
+    type: values
+    values: [0.75]
+Sampling:
