@@ -63,3 +63,74 @@ def test_ionisation_edges_stay_sharp():
     # Only the redward HI point and the four He points are added
     assert close_lam.size == close.size + 5
     assert np.min(np.abs(close_lam.value - (edge + EDGE_OFFSET))) < 1e-6
+
+
+def test_sed_is_harmonised_with_cloudy_lams():
+    """Cloudy's samples of a spiky SED keep its ionising photons."""
+    from scipy.integrate import trapezoid
+
+    from syncretize.photoionisation import (
+        edge_wavelength,
+        harmonise_with_cloudy_lams,
+    )
+
+    # A spiky spectrum sampled every 9 Angstrom, like FSPS 3.2's, and
+    # wavelengths with cloudy's default resolving power (300)
+    lam = np.arange(100.0, 5000.0, 9.0)
+    lnu = np.where(np.arange(lam.size) % 2, 3.0, 1.0)
+    lams = 50.0 * (1 + 1 / 300) ** np.arange(2000)
+
+    new_lam, new_lnu = harmonise_with_cloudy_lams(lam, lnu, lams)
+    # The SED is now on cloudy's wavelengths, within the input's range
+    assert np.all(np.isin(new_lam, lams))
+    assert lam[0] < new_lam[0] and new_lam[-1] < lam[-1]
+
+    # Ionising photons (a sum of lnu/lam) as cloudy sees them: the SED
+    # interpolated log-log at its wavelengths, against the input's
+    ionising = (lam > 110.0) & (lam < edge_wavelength("HI"))
+    lams = lams[(lams > lam[ionising][0]) & (lams < lam[ionising][-1])]
+
+    def photons(x, y):
+        seen = np.exp(np.interp(np.log(lams), np.log(x), np.log(y)))
+        return trapezoid(seen / lams, lams)
+
+    truth = trapezoid(lnu[ionising] / lam[ionising], lam[ionising])
+    assert abs(photons(lam, lnu) / truth - 1) > 0.03
+    assert abs(photons(new_lam, new_lnu) / truth - 1) < 0.01
+
+
+def test_cloudy_lams_come_from_cloudy(tmp_path):
+    """Cloudy's saved wavelengths are reused, and a missing cloudy fails."""
+    import pytest
+
+    from syncretize.cloudy.utils import get_cloudy_lams
+
+    with pytest.raises(FileNotFoundError):
+        get_cloudy_lams(tmp_path / "nowhere", "c23.01", 1.0, tmp_path)
+
+    # As cloudy saves them: decreasing wavelength, tab separated
+    (tmp_path / "lams.cont").write_text("3000\t1\n2000\t1\n1000\t1\n")
+    lams = get_cloudy_lams(tmp_path / "nowhere", "c23.01", 1.0, tmp_path)
+    assert np.all(lams == [1000.0, 2000.0, 3000.0])
+
+
+def test_resampling_never_mixes_across_an_edge():
+    """Cells either side of an ionisation edge keep their own side's flux."""
+    from syncretize.photoionisation import (
+        edge_wavelength,
+        harmonise_with_cloudy_lams,
+    )
+
+    # A spectrum 100 times brighter redward of the HI edge, with points
+    # either side of it as grid_io.add_ionisation_edges makes
+    edge = edge_wavelength("HI")
+    lam = np.unique(np.r_[np.arange(500.0, 1500.0, 1.0), edge - 0.01])
+    lnu = np.where(lam > edge, 100.0, 1.0)
+    lams = 400.0 * (1 + 1 / 300) ** np.arange(400)
+
+    new_lam, new_lnu = harmonise_with_cloudy_lams(lam, lnu, lams)
+    assert np.all(np.diff(new_lam) > 0)
+    assert np.allclose(new_lnu[new_lam < edge], 1.0)
+    assert np.allclose(new_lnu[new_lam > edge], 100.0)
+    # The cells next to the edge are kept
+    assert new_lam[new_lam < edge][-1] == lams[lams < edge][-1]

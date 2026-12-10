@@ -20,6 +20,7 @@ from unyt import Msun, yr
 
 import syncretize.cloudy.submission_scripts as submission_scripts
 from syncretize.cloudy import cloudy17, cloudy23, cloudy25
+from syncretize.cloudy.utils import get_cloudy_lams
 from syncretize.parser import Parser
 
 
@@ -245,12 +246,10 @@ if __name__ == "__main__":
     machine = args.machine
     cloudy_executable_path = args.cloudy_executable_path
 
-    # Script generation needs a Cloudy executable; fail fast at the CLI rather
-    # than emitting launchers that point at "None/cloudy.exe".
-    if machine and not cloudy_executable_path:
-        parser.error(
-            "--cloudy-executable-path is required when --machine is set"
-        )
+    # Cloudy is run here for its wavelengths (and script generation needs
+    # it too), so fail fast at the CLI
+    if not cloudy_executable_path:
+        parser.error("--cloudy-executable-path is required")
 
     print(f"Incident grid: {incident_grid_name}")
     print(f"Parameter file: {cloudy_paramfile}")
@@ -307,6 +306,15 @@ if __name__ == "__main__":
         cloudy = cloudy25
     else:
         raise ValueError(f"Unknown Cloudy version: {cloudy_version}")
+
+    # Cloudy's wavelengths, saved for generate_cloudy_input_onthefly to
+    # resample every incident SED onto
+    get_cloudy_lams(
+        cloudy_executable_path,
+        cloudy_version,
+        fixed_params.get("resolution", 1.0),
+        output_directory,
+    )
 
     # Save grid parameters
     parameters_to_save = {

@@ -133,6 +133,8 @@ def generate_input_for_index(grid_dir, sample_index, work_dir=None):
         lam,
         lnu,
         output_dir=work_dir,
+        # Cloudy's wavelengths, saved by create_cloudy_input_sobol
+        lams=cloudy.read_wavelength(f"{grid_dir}/lams"),
     )
 
     # Combine all parameters
