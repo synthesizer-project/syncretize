@@ -112,3 +112,25 @@ def test_cloudy_lams_come_from_cloudy(tmp_path):
     (tmp_path / "lams.cont").write_text("3000\t1\n2000\t1\n1000\t1\n")
     lams = get_cloudy_lams(tmp_path / "nowhere", "c23.01", 1.0, tmp_path)
     assert np.all(lams == [1000.0, 2000.0, 3000.0])
+
+
+def test_resampling_never_mixes_across_an_edge():
+    """Cells either side of an ionisation edge keep their own side's flux."""
+    from syncretize.photoionisation import (
+        edge_wavelength,
+        harmonise_with_cloudy_lams,
+    )
+
+    # A spectrum 100 times brighter redward of the HI edge, with points
+    # either side of it as grid_io.add_ionisation_edges makes
+    edge = edge_wavelength("HI")
+    lam = np.unique(np.r_[np.arange(500.0, 1500.0, 1.0), edge - 0.01])
+    lnu = np.where(lam > edge, 100.0, 1.0)
+    lams = 400.0 * (1 + 1 / 300) ** np.arange(400)
+
+    new_lam, new_lnu = harmonise_with_cloudy_lams(lam, lnu, lams)
+    assert np.all(np.diff(new_lam) > 0)
+    assert np.allclose(new_lnu[new_lam < edge], 1.0)
+    assert np.allclose(new_lnu[new_lam > edge], 100.0)
+    # The cells next to the edge are kept
+    assert new_lam[new_lam < edge][-1] == lams[lams < edge][-1]

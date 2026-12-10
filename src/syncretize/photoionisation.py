@@ -67,6 +67,10 @@ def harmonise_with_cloudy_lams(lam, lnu, lams):
     the spectrum resampled onto its wavelengths (with spectres) makes its
     samples add up to the input's photons.
 
+    Each stretch between ionisation edges (EDGE_IONS) is resampled on its
+    own, as cloudy's cells end at the edges, so no cell mixes the flux either
+    side of one.
+
     Args:
         lam (np.ndarray):
             Increasing wavelengths in Angstrom.
@@ -82,11 +86,29 @@ def harmonise_with_cloudy_lams(lam, lnu, lams):
             resampled onto them.
     """
     lam, lnu = np.asarray(lam, dtype=float), np.asarray(lnu, dtype=float)
-    lams = lams[(lams > lam[0]) & (lams < lam[-1])]
-    # Cells reaching past the input can't be filled: drop them
-    resampled = spectres(lams, lam, lnu, fill=np.nan, verbose=False)
-    good = np.isfinite(resampled)
-    return lams[good], resampled[good]
+    edges = sorted(edge_wavelength(ion) for ion in EDGE_IONS)
+    edges = [edge for edge in edges if lam[0] < edge < lam[-1]]
+    bounds = [lam[0], *edges, lam[-1]]
+    new_lams, new_lnu = [], []
+    for lo, hi in zip(bounds[:-1], bounds[1:]):
+        inside = (lam >= lo) & (lam <= hi)
+        cells = lams[(lams > lo) & (lams < hi)]
+        if inside.sum() < 2 or cells.size == 0:
+            continue
+        x, y = lam[inside], lnu[inside]
+        # spectres' cells reach halfway to the next centre, past the edge
+        # cloudy's end at, so hold the stretch's end values past each edge
+        # rather than drop those cells
+        if lo in edges:
+            x, y = np.r_[0.9 * lo, x], np.r_[y[0], y]
+        if hi in edges:
+            x, y = np.r_[x, 1.1 * hi], np.r_[y, y[-1]]
+        # Cells reaching past the input can't be filled: drop them
+        resampled = spectres(cells, x, y, fill=np.nan, verbose=False)
+        good = np.isfinite(resampled)
+        new_lams.append(cells[good])
+        new_lnu.append(resampled[good])
+    return np.concatenate(new_lams), np.concatenate(new_lnu)
 
 
 def edge_is_resolved(lam, ion="HI", window=1.0):
