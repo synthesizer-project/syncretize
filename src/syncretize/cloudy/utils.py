@@ -1,3 +1,5 @@
+import os
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -159,3 +161,53 @@ def get_grid_props_cloudy(axes, axes_values, verbose=True):
         print(index_list)
 
     return n_axes, shape, n_models, mesh, model_list, index_list
+
+
+def get_cloudy_lams(
+    cloudy_executable_path, cloudy_version, resolution, directory
+):
+    """Cloudy's wavelengths, from a one-zone run of cloudy itself.
+
+    Cloudy's cells aren't simply geometric (it nudges them at ionisation
+    edges), so the only exact source of its wavelengths is cloudy. The run's
+    continuum, saved as every grid run saves it, is kept in
+    <directory>/lams.cont and reused if it's already there.
+
+    Args:
+        cloudy_executable_path (str)
+            The cloudy directory, holding <cloudy_version>/source/cloudy.exe.
+        cloudy_version (str)
+            The cloudy version, e.g. "c23.01".
+        resolution (float)
+            Cloudy's ``set continuum resolution`` factor.
+        directory (str)
+            Where to run cloudy.
+
+    Returns:
+        np.ndarray
+            Cloudy's wavelengths in Angstrom, increasing.
+    """
+    cont = Path(directory) / "lams.cont"
+    if not cont.exists():
+        (Path(directory) / "lams.in").write_text(
+            "blackbody 50000\n"
+            "ionization parameter -2\n"
+            "hden 2\n"
+            "stop zone 1\n"
+            f"set continuum resolution {resolution}\n"
+            'save last continuum "lams.cont" units Angstroms\n'
+        )
+        cloudy = f"{cloudy_executable_path}/{cloudy_version}"
+        run = subprocess.run(
+            [f"{cloudy}/source/cloudy.exe", "-r", "lams"],
+            cwd=directory,
+            env=os.environ | {"CLOUDY_DATA_PATH": f"{cloudy}/data/:./"},
+            capture_output=True,
+            text=True,
+        )
+        if not cont.exists():
+            raise RuntimeError(
+                f"Cloudy didn't save its wavelengths ({directory}/lams.out):"
+                f"\n{run.stdout[-2000:]}{run.stderr[-2000:]}"
+            )
+    return np.loadtxt(cont, delimiter="\t", usecols=0)[::-1]

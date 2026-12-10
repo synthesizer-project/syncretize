@@ -93,8 +93,9 @@ Cloudy work directory contains copied configuration, global grid parameters,
 and one directory per incident-grid point. Each incident directory contains
 the source spectrum and one Cloudy input per photoionisation-grid point.
 
-The ionising part of each source spectrum (below 912 Å) is first averaged over
-the cells of Cloudy's own wavelength mesh (``cloudy/cloudy_mesh.dat``).
+Each source spectrum is first resampled with spectres onto Cloudy's own
+wavelengths, at the run's ``resolution``, which are found by running Cloudy
+once for a single zone (``lams.cont`` in the work directory).
 Cloudy samples a tabulated spectrum only at its cell centres, so a spectrum
 spikier than the mesh would otherwise lose up to a few per cent of its
 ionising photons.

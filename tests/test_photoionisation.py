@@ -65,58 +65,50 @@ def test_ionisation_edges_stay_sharp():
     assert np.min(np.abs(close_lam.value - (edge + EDGE_OFFSET))) < 1e-6
 
 
-def test_ionising_sed_is_rebinned_for_cloudy():
+def test_sed_is_harmonised_with_cloudy_lams():
     """Cloudy's samples of a spiky SED keep its ionising photons."""
     from scipy.integrate import trapezoid
-    from unyt import Angstrom, Hz, erg, s
 
-    from syncretize.grid_io import add_ionisation_edges
     from syncretize.photoionisation import (
-        CLOUDY_MESH,
         edge_wavelength,
-        rebin_ionising,
+        harmonise_with_cloudy_lams,
     )
 
-    # A spiky ionising spectrum sampled every 9 Angstrom, like FSPS 3.2's,
-    # with a step at each edge and the edge points grid_io adds
-    lam = np.r_[np.arange(100.0, 912.0, 9.0), 2000.0, 5000.0]
+    # A spiky spectrum sampled every 9 Angstrom, like FSPS 3.2's, and
+    # wavelengths with cloudy's default resolving power (300)
+    lam = np.arange(100.0, 5000.0, 9.0)
     lnu = np.where(np.arange(lam.size) % 2, 3.0, 1.0)
-    lnu = lnu * np.where(lam > edge_wavelength("HI"), 10.0, 1.0)
-    lam, spectra = add_ionisation_edges(
-        lam * Angstrom, {"incident": lnu * erg / s / Hz}
-    )
-    lam, lnu = lam.value, spectra["incident"].value
+    lams = 50.0 * (1 + 1 / 300) ** np.arange(2000)
 
-    new_lam, new_lnu = rebin_ionising(lam, lnu)
-    assert np.all(np.diff(new_lam) > 0)
-    # The edges stay sharp, and nothing redward of the HI edge changes
-    edge = edge_wavelength("HI")
-    near = np.abs(lam - edge) < 0.05
-    assert np.all(np.isin(lam[near], new_lam))
-    assert np.all(new_lam[new_lam > edge] == lam[lam > edge])
+    new_lam, new_lnu = harmonise_with_cloudy_lams(lam, lnu, lams)
+    # The SED is now on cloudy's wavelengths, within the input's range
+    assert np.all(np.isin(new_lam, lams))
+    assert lam[0] < new_lam[0] and new_lam[-1] < lam[-1]
 
     # Ionising photons (a sum of lnu/lam) as cloudy sees them: the SED
-    # interpolated log-log at its mesh, against the input's
-    mesh = np.loadtxt(CLOUDY_MESH)
-    mesh = mesh[(mesh > 100.0) & (mesh < edge)]
+    # interpolated log-log at its wavelengths, against the input's
+    ionising = (lam > 110.0) & (lam < edge_wavelength("HI"))
+    lams = lams[(lams > lam[ionising][0]) & (lams < lam[ionising][-1])]
 
     def photons(x, y):
-        seen = np.exp(np.interp(np.log(mesh), np.log(x), np.log(y)))
-        return trapezoid(seen / mesh, mesh)
+        seen = np.exp(np.interp(np.log(lams), np.log(x), np.log(y)))
+        return trapezoid(seen / lams, lams)
 
-    ionising = lam < edge
     truth = trapezoid(lnu[ionising] / lam[ionising], lam[ionising])
     assert abs(photons(lam, lnu) / truth - 1) > 0.03
     assert abs(photons(new_lam, new_lnu) / truth - 1) < 0.01
 
 
-def test_rebinning_never_duplicates_a_wavelength():
-    """An input point exactly on a cell centre isn't kept beside it."""
-    from syncretize.photoionisation import rebin_ionising
+def test_cloudy_lams_come_from_cloudy(tmp_path):
+    """Cloudy's saved wavelengths are reused, and a missing cloudy fails."""
+    import pytest
 
-    mesh = np.geomspace(200.0, 800.0, 50)
-    # The input's points include the first and last cell centres exactly
-    lam = np.r_[np.linspace(150.0, 900.0, 300), mesh[0], mesh[-1]]
-    lam = np.unique(lam)
-    new_lam, _ = rebin_ionising(lam, np.ones_like(lam), mesh)
-    assert np.all(np.diff(new_lam) > 0)
+    from syncretize.cloudy.utils import get_cloudy_lams
+
+    with pytest.raises(FileNotFoundError):
+        get_cloudy_lams(tmp_path / "nowhere", "c23.01", 1.0, tmp_path)
+
+    # As cloudy saves them: decreasing wavelength, tab separated
+    (tmp_path / "lams.cont").write_text("3000\t1\n2000\t1\n1000\t1\n")
+    lams = get_cloudy_lams(tmp_path / "nowhere", "c23.01", 1.0, tmp_path)
+    assert np.all(lams == [1000.0, 2000.0, 3000.0])

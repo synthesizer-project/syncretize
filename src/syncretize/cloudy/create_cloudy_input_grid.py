@@ -18,6 +18,7 @@ from synthesizer.grid import Grid
 import syncretize.cloudy.submission_scripts as submission_scripts
 from syncretize.cloudy import cloudy17, cloudy23, cloudy25
 from syncretize.cloudy.utils import (
+    get_cloudy_lams,
     get_cloudy_params,
     get_grid_props_cloudy,
     resolve_param_file,
@@ -280,9 +281,7 @@ if __name__ == "__main__":
 
     # Path to cloudy directory (not the executable; this is assumed to
     # {cloudy}/{cloudy_version}/source/cloudy.exe)
-    parser.add_argument(
-        "--cloudy-executable-path", type=str, required=False, default=None
-    )
+    parser.add_argument("--cloudy-executable-path", type=str, required=True)
 
     # By default the job script creates a job for each incident grid points.
     # Including this flag makes a job for each photoionisation grid point,
@@ -411,6 +410,14 @@ if __name__ == "__main__":
     else:
         raise ValueError(f"Unknown Cloudy version: {cloudy_version}")
 
+    # Cloudy's wavelengths, which every incident SED is resampled onto
+    lams = get_cloudy_lams(
+        cloudy_executable_path,
+        cloudy_version,
+        fixed_photoionisation_params.get("resolution", 1.0),
+        output_directory,
+    )
+
     # Save all the parameters for use later
     parameters_to_save = (
         fixed_photoionisation_params
@@ -507,6 +514,7 @@ if __name__ == "__main__":
             lam,
             lnu,
             output_dir=f"{output_directory}/{incident_index}",
+            lams=lams,
         )
 
         # Copy linelist to this folder
