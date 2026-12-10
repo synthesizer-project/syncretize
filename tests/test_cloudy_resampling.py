@@ -156,6 +156,33 @@ def test_resampling_without_an_edge_in_range():
     )
 
 
+def test_resampling_with_unresolved_edges():
+    """A coarse SED with no points near the edges is resampled whole."""
+    lam = np.array([100.0, 300.0, 600.0, 1000.0, 2000.0])
+    lams = _lams(1.0)
+    new_lam, new_lnu = harmonise_with_cloudy_lams(lam, np.ones(5), lams)
+    # The cells below the HI edge are kept, as well as those above it
+    assert new_lam[0] < EDGES[0] and new_lam[-1] > EDGES[-1]
+    assert np.allclose(new_lnu, 1.0)
+
+
+def test_resampling_a_stretch_with_one_cell():
+    """A stretch holding a single one of cloudy's cells keeps that cell."""
+    lams = _lams(1.0)
+    # Start the SED between the last two cells blueward of the HI edge
+    last = lams[lams < EDGES[-1]][-1]
+    lam = np.r_[
+        np.arange(last - 2.0, EDGES[-1] - 0.01, 0.1),
+        EDGES[-1] - 0.01,
+        np.arange(EDGES[-1] + 0.01, 1500.0, 1.0),
+    ]
+    lnu = np.where(lam > EDGES[-1], 100.0, 1.0)
+    new_lam, new_lnu = harmonise_with_cloudy_lams(lam, lnu, lams)
+    assert new_lam[0] == last
+    assert new_lnu[0] == pytest.approx(1.0)
+    assert np.allclose(new_lnu[1:], 100.0)
+
+
 @pytest.mark.skipif(
     not os.environ.get("SYNCRETIZE_TEST_CLOUDY"),
     reason="SYNCRETIZE_TEST_CLOUDY isn't set to a cloudy version directory",
