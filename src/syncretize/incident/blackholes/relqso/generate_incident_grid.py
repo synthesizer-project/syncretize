@@ -15,7 +15,8 @@ installed.
 import sys
 
 import numpy as np
-from unyt import Angstrom, Hz, Msun, dimensionless, erg, s
+from unyt import Angstrom, Hz, dimensionless, erg, s
+from unyt.unit_symbols import Msun
 
 from syncretize.grid_io import GridFile
 from syncretize.parser import Parser, load_params
