@@ -205,7 +205,7 @@ if __name__ == "__main__":
     parser.add_argument("--config-file", type=str, required=True)
 
     # number of processes to use
-    parser.add_argument("--num-procs", type=int, default=8)
+    parser.set_defaults(num_procs=8)
 
     # get the arguments
     args = parser.parse_args()

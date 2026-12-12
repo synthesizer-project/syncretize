@@ -40,6 +40,7 @@ Core layout
    |-- CloudyParams/
    |-- ParameterFile/
    |-- Software/
+   |-- SourceData/
    |-- CloudyBuild/
    |-- IncidentGrid/
    `-- log10_specific_ionising_luminosity/
@@ -83,6 +84,16 @@ alone (see ``syncretize.provenance``):
    ``sps_home_commit`` (its git commit) in ``Model``; changes to $SPS_HOME
    not yet committed aren't recorded.
 
+``SourceData`` (incident grids)
+   Each source data file the incident model read, as a subgroup (``0``,
+   ``1``, ... in the order read) with its ``path``, ``size`` and ``sha256``.
+   The files are found by watching what the process opens for reading (an
+   audit hook), so every model is covered without saying what it reads;
+   code and YAML configs aren't counted, and files read by compiled code
+   (e.g. FSPS's own data) aren't seen, hence ``sps_home`` above. Where
+   each file came from is in the incident script, at the commit
+   ``Software`` names.
+
 ``CloudyParams`` (Cloudy grids)
    The Cloudy parameters as attributes and, in ``files/0`` (and
    ``files/1`` for an extra parameter file superseding it), the parameter
@@ -94,7 +105,7 @@ alone (see ``syncretize.provenance``):
 
 ``IncidentGrid`` (Cloudy grids)
    A copy of the incident grid's provenance (its root attributes and its
-   ``Model``, ``ParameterFile`` and ``Software`` groups), with its ``file``
+   ``Model``, ``ParameterFile``, ``SourceData`` and ``Software`` groups), with its ``file``
    name and ``sha256``, so a Cloudy grid can be remade, incident grid and
    all, from itself alone.
 
