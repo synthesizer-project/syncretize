@@ -130,8 +130,8 @@ Selection behavior is:
      - Explicit pairs, normally generated when retrying failures.
 
 ``run_cloudy.py`` does not stop on a non-zero Cloudy exit status. Inspect job
-logs before collection. Every attempted model must have a readable ``.out``
-file; the collector can crash while reporting a model that never produced one.
+logs before collection. A model with no ``.out`` file (one that never ran) is
+recorded as a failure.
 
 3. Assemble the final grid
 --------------------------
@@ -158,7 +158,8 @@ The final HDF5 file contains:
 * incident, transmitted, nebular, and line spectra;
 * line IDs, wavelengths, luminosities, and continua;
 * expanded ionising-luminosity arrays;
-* an axis-shaped ``failures`` mask.
+* an axis-shaped ``failures`` mask, with ``quality``, ``interpolated`` and
+  ``below_threshold`` alongside it (see Failures).
 
 Cloudy spectra and lines are normalised to the incident grid's HI ionising
 photon luminosity.
@@ -166,11 +167,28 @@ photon luminosity.
 Failures
 --------
 
-The collector treats a sufficiently large ``.emergent_elin`` file as a
-successful model. Failed models with readable output are marked ``1`` in the
-``failures`` dataset and their cells remain zero. Failed index pairs are also
-written to a ``.failures`` file for resubmission. Models missing ``.out`` must
-be rerun before collection.
+The collector treats a model as successful when Cloudy finished its
+calculation (its ``.out`` file ends with ``Cloudy ends: ...``) and wrote its
+line (and, for open geometries with spectra, ``.refl``) files, each at least
+100 bytes. Failed models are marked ``1`` in the ``failures`` dataset and
+their cells are NaN. Failed index pairs are also written to a ``.failures``
+file for resubmission, including models missing ``.out``.
+
+A failed model is filled rather than left NaN when the Cloudy output
+directory holds a run standing in for it: the first run that didn't crash
+in ``remedies.json`` (the model run again with a numerical remedy, such as
+``grain_qheat: false``), or, from ``perturb.json``, runs perturbed either
+side of it along a parameter, which it is interpolated between.
+
+The ``quality`` dataset records how each point was made, as bits: 1 Cloudy
+warned, 2 Cloudy stopped for an unintended reason (e.g. the zone limit), 4
+made from a remedied run, 8 interpolated, 16 failed (NaN). 0 is a clean run.
+``interpolated`` marks the interpolated points on their own.
+
+Incident points whose log10 specific ionising luminosity of HI is below the
+Cloudy config's ``ionising_luminosity_threshold`` aren't run through Cloudy.
+Their incident light is transmitted as it is, with no nebular emission or
+lines, and ``below_threshold`` marks them.
 
 Do not publish a grid without checking this mask. A completed HDF5 write does
 not mean every Cloudy model succeeded.
