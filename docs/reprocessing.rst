@@ -93,6 +93,13 @@ Cloudy work directory contains copied configuration, global grid parameters,
 and one directory per incident-grid point. Each incident directory contains
 the source spectrum and one Cloudy input per photoionisation-grid point.
 
+Each source spectrum is first resampled with spectres onto Cloudy's own
+wavelengths, at the run's ``resolution``, which are found by running Cloudy
+once for a single zone (``lams.cont`` in the work directory).
+Cloudy samples a tabulated spectrum only at its cell centres, so a spectrum
+spikier than the mesh would otherwise lose up to a few per cent of its
+ionising photons.
+
 Pass ``--machine artemis`` to generate a Slurm array script. By default each
 task handles one incident-grid point and all its photoionisation points. This
 usually balances repeated spectrum setup against scheduler overhead. Create an

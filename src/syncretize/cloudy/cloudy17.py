@@ -14,7 +14,10 @@ from synthesizer.synth_warnings import warn
 from unyt import angstrom, c, cm, h, s, unyt_array
 
 from syncretize.cloudy.utils import resolve_linelist
-from syncretize.photoionisation import edge_is_resolved
+from syncretize.photoionisation import (
+    edge_is_resolved,
+    harmonise_with_cloudy_lams,
+)
 
 
 class ShapeCommands:
@@ -26,7 +29,7 @@ class ShapeCommands:
     shape commands for the AGN model and the SED model.
     """
 
-    def table_sed(model_name, lam, lnu, output_dir="./"):
+    def table_sed(model_name, lam, lnu, lams, output_dir="./"):
         """Create a cloudy input file using a tabulated SED.
 
         TODO: allow the user to instead specify nu and to automatically convert
@@ -40,6 +43,9 @@ class ShapeCommands:
                 Wavelength grid with or without units (via unyt)
             lnu (array or unyt_array):
                 Spectral luminosity density
+            lams (np.ndarray):
+                Cloudy's wavelengths in Angstrom (see
+                utils.get_cloudy_lams), which the SED is resampled onto.
             output_dir (str):
                 Output directory path
 
@@ -62,6 +68,13 @@ class ShapeCommands:
                 "smear it; regenerate the incident grid with sharp edges "
                 "(see syncretize#151)."
             )
+
+        # Give cloudy the SED resampled onto its own wavelengths, so it sees
+        # the input's photons
+        lam, lnu = harmonise_with_cloudy_lams(
+            lam.to("Angstrom").value, lnu, lams
+        )
+        lam *= angstrom
 
         # define frequency
         nu = c / lam

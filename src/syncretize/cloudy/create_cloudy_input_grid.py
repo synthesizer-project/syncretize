@@ -20,6 +20,7 @@ from syncretize.cloudy import cloudy17, cloudy23, cloudy25
 from syncretize.cloudy.utils import (
     THRESHOLD_KEY,
     below_ionising_threshold,
+    get_cloudy_lams,
     get_cloudy_params,
     get_grid_props_cloudy,
     resolve_linelist,
@@ -275,6 +276,7 @@ def create_cloudy_inputs(
     incident_grid_dir,
     cloudy_output_dir,
     cloudy_paramfile,
+    cloudy_executable_path,
     extra_cloudy_paramfile=None,
 ):
     """
@@ -294,6 +296,10 @@ def create_cloudy_inputs(
             <new_grid_name>/<incident index>/<photoionisation index>.in.
         cloudy_paramfile (str):
             The cloudy parameter file (see resolve_param_file).
+        cloudy_executable_path (str):
+            The cloudy directory, holding
+            <cloudy_version>/source/cloudy.exe, which is run once for its
+            wavelengths (see get_cloudy_lams).
         extra_cloudy_paramfile (str, optional):
             A parameter file whose parameters supersede cloudy_paramfile's.
 
@@ -409,6 +415,14 @@ def create_cloudy_inputs(
     else:
         raise ValueError(f"Unknown Cloudy version: {cloudy_version}")
 
+    # Cloudy's wavelengths, which every incident SED is resampled onto
+    lams = get_cloudy_lams(
+        cloudy_executable_path,
+        cloudy_version,
+        fixed_photoionisation_params.get("resolution", 1.0),
+        output_directory,
+    )
+
     # Save all the parameters for use later
     parameters_to_save = (
         fixed_photoionisation_params
@@ -521,6 +535,7 @@ def create_cloudy_inputs(
             lam,
             lnu,
             output_dir=f"{output_directory}/{incident_index}",
+            lams=lams,
         )
 
         # Copy linelist to this folder
@@ -618,9 +633,7 @@ if __name__ == "__main__":
 
     # Path to cloudy directory (not the executable; this is assumed to
     # {cloudy}/{cloudy_version}/source/cloudy.exe)
-    parser.add_argument(
-        "--cloudy-executable-path", type=str, required=False, default=None
-    )
+    parser.add_argument("--cloudy-executable-path", type=str, required=True)
 
     # By default the job script creates a job for each incident grid points.
     # Including this flag makes a job for each photoionisation grid point,
@@ -640,6 +653,7 @@ if __name__ == "__main__":
             args.grid_dir,
             args.cloudy_output_dir,
             args.cloudy_paramfile,
+            args.cloudy_executable_path,
             args.cloudy_paramfile_extra,
         )
     )

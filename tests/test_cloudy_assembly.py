@@ -84,6 +84,37 @@ def _write_incident_grid(grid_dir, faint=False):
     return "fake-sps"
 
 
+def _create_inputs(name, grid_dir, cloudy_dir, extra=None):
+    """Write the Cloudy inputs, with Cloudy's wavelengths saved beforehand.
+
+    create_cloudy_inputs reuses a saved lams.cont rather than run Cloudy, so
+    these are the wavelengths _write_outputs writes.
+
+    Args:
+        name (str)
+            The incident grid's name.
+        grid_dir, cloudy_dir (pathlib.Path)
+            Where the incident grid is and where the inputs go.
+        extra (str)
+            An extra Cloudy parameter file, if any.
+
+    Returns:
+        (str, int, int)
+            As create_cloudy_inputs.
+    """
+    runs = cloudy_dir / f"{name}_cloudy-{PARAMS}"
+    if extra is not None:
+        runs = Path(f"{runs}-{Path(extra).stem}")
+    runs.mkdir(parents=True)
+    lams = 1e6 * 1e-5 ** (np.arange(500) / 499)
+    (runs / "lams.cont").write_text(
+        "\n".join(f"{lam:.18e}\t1.0" for lam in lams) + "\n"
+    )
+    return create_cloudy_inputs(
+        name, str(grid_dir), str(cloudy_dir), PARAMS, "no-cloudy", extra
+    )
+
+
 def _write_outputs(directory, name, behaviour="ok", scale=1.0, lines=1.0):
     """Write what Cloudy 23 would for run <name> in an incident directory.
 
@@ -166,8 +197,8 @@ def _assemble(tmp_path, behaviours=None, plans=(), faint=False, **kwargs):
     grid_dir, cloudy_dir = tmp_path / "grids", tmp_path / "cloudy"
     grid_dir.mkdir(parents=True)
     name = _write_incident_grid(grid_dir, faint=faint)
-    new_grid_name, n_incident, n_photo = create_cloudy_inputs(
-        name, str(grid_dir), str(cloudy_dir), PARAMS
+    new_grid_name, n_incident, n_photo = _create_inputs(
+        name, grid_dir, cloudy_dir
     )
     runs = cloudy_dir / new_grid_name
     for i in range(n_incident):
@@ -343,9 +374,7 @@ def test_grain_quantum_heating_can_be_turned_off(tmp_path):
     name = _write_incident_grid(grid_dir)
     extra = tmp_path / "no-qheat.yaml"
     extra.write_text("grain_qheat: false\n")
-    new_grid_name, _, _ = create_cloudy_inputs(
-        name, str(grid_dir), str(cloudy_dir), PARAMS, str(extra)
-    )
+    new_grid_name, _, _ = _create_inputs(name, grid_dir, cloudy_dir, extra)
     text = (cloudy_dir / new_grid_name / "0" / "0.in").read_text()
     grains = [line for line in text.splitlines() if line.startswith("grains")]
     assert grains and all("no qheat" in line for line in grains)
