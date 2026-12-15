@@ -20,7 +20,11 @@ from unyt import Msun, yr
 
 import syncretize.cloudy.submission_scripts as submission_scripts
 from syncretize.cloudy import cloudy17, cloudy23, cloudy25
-from syncretize.cloudy.utils import get_cloudy_lams
+from syncretize.cloudy.utils import (
+    check_grain_resolution,
+    get_cloudy_lams,
+    get_output_resolution,
+)
 from syncretize.parser import Parser
 
 
@@ -307,13 +311,22 @@ if __name__ == "__main__":
     else:
         raise ValueError(f"Unknown Cloudy version: {cloudy_version}")
 
+    # collect_sobol_outputs writes the spectra at cloudy's own wavelengths
+    if get_output_resolution(fixed_params) is not None:
+        raise ValueError(
+            "output_resolution isn't supported for Sobol grids: leave it out "
+            "to write the spectra at the resolution cloudy runs at."
+        )
+
+    # Cloudy's grains must have been compiled at the resolution it runs at,
+    # or every model fails
+    resolution = fixed_params.get("resolution", 1.0)
+    check_grain_resolution(cloudy_executable_path, cloudy_version, resolution)
+
     # Cloudy's wavelengths, saved for generate_cloudy_input_onthefly to
     # resample every incident SED onto
     get_cloudy_lams(
-        cloudy_executable_path,
-        cloudy_version,
-        fixed_params.get("resolution", 1.0),
-        output_directory,
+        cloudy_executable_path, cloudy_version, resolution, output_directory
     )
 
     # Save grid parameters

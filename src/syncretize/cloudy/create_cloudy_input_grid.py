@@ -18,11 +18,14 @@ from synthesizer.grid import Grid
 import syncretize.cloudy.submission_scripts as submission_scripts
 from syncretize.cloudy import cloudy17, cloudy23, cloudy25
 from syncretize.cloudy.utils import (
+    OUTPUT_LAMS_DIR,
     THRESHOLD_KEY,
     below_ionising_threshold,
+    check_grain_resolution,
     get_cloudy_lams,
     get_cloudy_params,
     get_grid_props_cloudy,
+    get_output_resolution,
     resolve_linelist,
     resolve_param_file,
 )
@@ -415,13 +418,28 @@ def create_cloudy_inputs(
     else:
         raise ValueError(f"Unknown Cloudy version: {cloudy_version}")
 
+    # Cloudy's grains must have been compiled at the resolution it runs at,
+    # or every model fails
+    resolution = fixed_photoionisation_params.get("resolution", 1.0)
+    check_grain_resolution(cloudy_executable_path, cloudy_version, resolution)
+
     # Cloudy's wavelengths, which every incident SED is resampled onto
     lams = get_cloudy_lams(
-        cloudy_executable_path,
-        cloudy_version,
-        fixed_photoionisation_params.get("resolution", 1.0),
-        output_directory,
+        cloudy_executable_path, cloudy_version, resolution, output_directory
     )
+
+    # The output resolution's wavelengths, which the spectra are resampled
+    # onto when the grid is assembled
+    output_resolution = get_output_resolution(fixed_photoionisation_params)
+    if output_resolution is not None:
+        output_lams_dir = Path(output_directory) / OUTPUT_LAMS_DIR
+        output_lams_dir.mkdir(exist_ok=True)
+        get_cloudy_lams(
+            cloudy_executable_path,
+            cloudy_version,
+            output_resolution,
+            output_lams_dir,
+        )
 
     # Save all the parameters for use later
     parameters_to_save = (

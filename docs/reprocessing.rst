@@ -100,6 +100,18 @@ Cloudy samples a tabulated spectrum only at its cell centres, so a spectrum
 spikier than the mesh would otherwise lose up to a few per cent of its
 ionising photons.
 
+Cloudy's grain opacities are compiled for one continuum resolution, so a run
+at a ``resolution`` other than 1 needs a Cloudy whose grains were compiled at
+it (``set continuum resolution`` followed by ``compile grains`` in its data
+directory). The inputs aren't written otherwise. Running Cloudy finer than
+the default resolves narrow features in the source spectrum, such as the
+stellar Lyman absorption lines that pump the hydrogen lines in older
+populations. To keep the grid at the standard wavelengths, set
+``output_resolution`` (e.g. 1): Cloudy's wavelengths at that resolution are
+saved in ``output_lams`` in the work directory, and each model's spectra are
+resampled onto them with spectres when the grid is assembled. The lines
+aren't affected.
+
 Pass ``--machine artemis`` to generate a Slurm array script. By default each
 task handles one incident-grid point and all its photoionisation points. This
 usually balances repeated spectrum setup against scheduler overhead. Create an

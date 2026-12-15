@@ -25,6 +25,7 @@ from syncretize.cloudy.create_synthesizer_grid import (
     create_synthesizer_grid,
 )
 from syncretize.cloudy.utils import (
+    OUTPUT_LAMS_DIR,
     below_ionising_threshold,
     get_grid_props_cloudy,
 )
@@ -84,7 +85,15 @@ def _write_incident_grid(grid_dir, faint=False):
     return "fake-sps"
 
 
-def _create_inputs(name, grid_dir, cloudy_dir, extra=None):
+def _write_lams(directory, lams):
+    """Save wavelengths as get_cloudy_lams does (lams.cont, reddest first)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "lams.cont").write_text(
+        "\n".join(f"{lam:.18e}\t1.0" for lam in np.sort(lams)[::-1]) + "\n"
+    )
+
+
+def _create_inputs(name, grid_dir, cloudy_dir, extra=None, output_lams=None):
     """Write the Cloudy inputs, with Cloudy's wavelengths saved beforehand.
 
     create_cloudy_inputs reuses a saved lams.cont rather than run Cloudy, so
@@ -97,6 +106,9 @@ def _create_inputs(name, grid_dir, cloudy_dir, extra=None):
             Where the incident grid is and where the inputs go.
         extra (str)
             An extra Cloudy parameter file, if any.
+        output_lams (np.ndarray)
+            The output resolution's wavelengths, if the extra parameter file
+            sets output_resolution.
 
     Returns:
         (str, int, int)
@@ -105,11 +117,9 @@ def _create_inputs(name, grid_dir, cloudy_dir, extra=None):
     runs = cloudy_dir / f"{name}_cloudy-{PARAMS}"
     if extra is not None:
         runs = Path(f"{runs}-{Path(extra).stem}")
-    runs.mkdir(parents=True)
-    lams = 1e6 * 1e-5 ** (np.arange(500) / 499)
-    (runs / "lams.cont").write_text(
-        "\n".join(f"{lam:.18e}\t1.0" for lam in lams) + "\n"
-    )
+    _write_lams(runs, 1e6 * 1e-5 ** (np.arange(500) / 499))
+    if output_lams is not None:
+        _write_lams(runs / OUTPUT_LAMS_DIR, output_lams)
     return create_cloudy_inputs(
         name, str(grid_dir), str(cloudy_dir), PARAMS, "no-cloudy", extra
     )
@@ -175,7 +185,15 @@ def _write_outputs(directory, name, behaviour="ok", scale=1.0, lines=1.0):
     )
 
 
-def _assemble(tmp_path, behaviours=None, plans=(), faint=False, **kwargs):
+def _assemble(
+    tmp_path,
+    behaviours=None,
+    plans=(),
+    faint=False,
+    extra=None,
+    output_lams=None,
+    **kwargs,
+):
     """Write the inputs, Cloudy's outputs, and assemble the grid.
 
     Args:
@@ -187,6 +205,11 @@ def _assemble(tmp_path, behaviours=None, plans=(), faint=False, **kwargs):
             {run name ("<i>/<name>"): line scale}).
         faint (bool)
             Put one incident point below the ionising threshold.
+        extra (str)
+            An extra Cloudy parameter file, if any.
+        output_lams (np.ndarray)
+            The output resolution's wavelengths, if extra sets
+            output_resolution.
         kwargs
             Passed to create_synthesizer_grid.
 
@@ -198,7 +221,7 @@ def _assemble(tmp_path, behaviours=None, plans=(), faint=False, **kwargs):
     grid_dir.mkdir(parents=True)
     name = _write_incident_grid(grid_dir, faint=faint)
     new_grid_name, n_incident, n_photo = _create_inputs(
-        name, grid_dir, cloudy_dir
+        name, grid_dir, cloudy_dir, extra, output_lams
     )
     runs = cloudy_dir / new_grid_name
     for i in range(n_incident):
@@ -206,14 +229,14 @@ def _assemble(tmp_path, behaviours=None, plans=(), faint=False, **kwargs):
             if (runs / str(i) / f"{j}.in").exists():
                 behaviour = (behaviours or {}).get(f"{i}_{j}", "ok")
                 _write_outputs(runs / str(i), str(j), behaviour)
-    for plan_file, plan, extra in plans:
+    for plan_file, plan, plan_runs in plans:
         (runs / plan_file).write_text(json.dumps(plan))
-        for run, line_scale in extra.items():
+        for run, line_scale in plan_runs.items():
             i, run_name = run.split("/")
             _write_outputs(runs / i, run_name, lines=line_scale)
     kwargs.setdefault("include_spectra", True)
     path = create_synthesizer_grid(
-        str(grid_dir), str(cloudy_dir), name, PARAMS, **kwargs
+        str(grid_dir), str(cloudy_dir), name, PARAMS, extra, **kwargs
     )
     return path, str(runs)
 
@@ -378,3 +401,51 @@ def test_grain_quantum_heating_can_be_turned_off(tmp_path):
     text = (cloudy_dir / new_grid_name / "0" / "0.in").read_text()
     grains = [line for line in text.splitlines() if line.startswith("grains")]
     assert grains and all("no qheat" in line for line in grains)
+
+
+def test_spectra_are_written_at_the_output_resolution(tmp_path):
+    """output_resolution resamples the spectra; lines are untouched."""
+    native, _ = _assemble(tmp_path / "native")
+    extra = tmp_path / "output.yaml"
+    extra.write_text("output_resolution: 2.0\n")
+    output_lams = np.geomspace(12, 8e5, 200)
+    coarse, runs = _assemble(
+        tmp_path / "coarse", extra=str(extra), output_lams=output_lams
+    )
+    with h5py.File(native) as a, h5py.File(coarse) as b:
+        assert np.allclose(b["spectra/wavelength"][...], output_lams)
+        assert b["CloudyParams"].attrs["output_resolution"] == 2.0
+        assert np.array_equal(
+            a["lines/luminosity"][...], b["lines/luminosity"][...]
+        )
+        assert np.array_equal(
+            a["spectra/normalisation"][...], b["spectra/normalisation"][...]
+        )
+        # The light in each spectrum is kept, adding up the cells (as
+        # spectres does) from 100 to 1e5 Angstrom
+        for spec in ("incident", "transmitted", "nebular"):
+            flux = []
+            for hdf in (a, b):
+                lam = hdf["spectra/wavelength"][...]
+                lnu = hdf[f"spectra/{spec}"][...].reshape(-1, lam.size)
+                edges = np.r_[lam[0], (lam[1:] + lam[:-1]) / 2, lam[-1]]
+                cumulative = np.cumsum(lnu * np.diff(edges), axis=1)
+                cumulative = np.c_[np.zeros(len(lnu)), cumulative]
+                flux.append(
+                    [
+                        np.diff(np.interp([100, 1e5], edges, c))
+                        for c in cumulative
+                    ]
+                )
+            assert np.allclose(flux[1], flux[0], rtol=0.01), spec
+
+
+def test_output_resolution_cant_be_finer_than_cloudys(tmp_path):
+    """Asking for finer spectra than cloudy made is refused."""
+    grid_dir, cloudy_dir = tmp_path / "grids", tmp_path / "cloudy"
+    grid_dir.mkdir()
+    name = _write_incident_grid(grid_dir)
+    extra = tmp_path / "finer.yaml"
+    extra.write_text("output_resolution: 0.5\n")
+    with pytest.raises(ValueError, match="finer"):
+        _create_inputs(name, grid_dir, cloudy_dir, str(extra))
