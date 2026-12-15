@@ -34,14 +34,18 @@ from unyt import (
 
 from syncretize.cloudy import cloudy_module, submission_scripts
 from syncretize.cloudy.utils import (
+    OUTPUT_LAMS_DIR,
     THRESHOLD_KEY,
     below_ionising_threshold,
     get_cloudy_params,
     get_grid_props_cloudy,
+    get_output_resolution,
+    read_cloudy_lams,
     resolve_param_file,
 )
 from syncretize.grid_io import GridFile, write_cloudy_build
 from syncretize.parser import Parser
+from syncretize.photoionisation import harmonise_with_cloudy_lams
 from syncretize.provenance import find_out_file
 
 #: Non-ionising band (Angstrom) used to check the normalised incident spectra.
@@ -786,6 +790,7 @@ def add_spectra(
     below_threshold=None,
     interpolations=None,
     runs=None,
+    output_lams=None,
 ):
     """
     Open cloudy spectra and add them to the grid.
@@ -828,6 +833,11 @@ def add_spectra(
             _interpolations).
         runs (dict)
             How each grid point run through Cloudy went (see _runs).
+        output_lams (ndarray)
+            The wavelengths (Angstrom) to write the spectra on, when Cloudy
+            ran at a finer resolution than the grid stores (see
+            output_resolution): each run's spectra are resampled onto them
+            with spectres, after being normalised on Cloudy's own.
     """
 
     # Always store the spectra add_lines relies on. reflected_incident is
@@ -857,6 +867,22 @@ def add_spectra(
             len(photoionisation_index_list),
         )
     )
+
+    # The grid's wavelengths, and each run's spectra on them: Cloudy's own,
+    # or resampled onto the output wavelengths
+    cloudy_lam = lam
+    if output_lams is None:
+
+        def to_grid(lnu):
+            return lnu
+
+    else:
+        lam = harmonise_with_cloudy_lams(
+            cloudy_lam, np.ones(cloudy_lam.size), output_lams
+        )[0]
+
+        def to_grid(lnu):
+            return harmonise_with_cloudy_lams(cloudy_lam, lnu, output_lams)[1]
 
     # Write the spectra names... for some reason (not sure why since .keys()
     # gives the same result)
@@ -953,12 +979,12 @@ def add_spectra(
                 for lower, upper, weight in interpolations[model]:
                     for path, share in ((lower, 1 - weight), (upper, weight)):
                         spec_dict, normalisation = _normalised_run(
-                            cloudy, path, geometry, lam, log10_q
+                            cloudy, path, geometry, cloudy_lam, log10_q
                         )
                         for spec_name in spec_names:
                             spectra[spec_name][indices] += (
                                 share
-                                * spec_dict[spec_name]
+                                * to_grid(spec_dict[spec_name])
                                 * normalisation
                                 / len(interpolations[model])
                             )
@@ -974,7 +1000,7 @@ def add_spectra(
                 # Read the continuum file containing the spectra and
                 # renormalise it by the specific ionising photon luminosity
                 spec_dict, normalisation = _normalised_run(
-                    cloudy, infile, geometry, lam, log10_q
+                    cloudy, infile, geometry, cloudy_lam, log10_q
                 )
 
                 # Save normalisation for later use (rescaling lines)
@@ -983,7 +1009,7 @@ def add_spectra(
                 # Save the normalised spectrum to the correct grid point
                 for spec_name in spec_names:
                     spectra[spec_name][indices] = (
-                        spec_dict[spec_name]
+                        to_grid(spec_dict[spec_name])
                         * spectra["normalisation"][indices]
                     )
 
@@ -1647,6 +1673,14 @@ def create_synthesizer_grid(
     # with NaN in the failed points' spectra and line quantities, and the
     # failures flagged in the "failures" dataset.
 
+    # Spectra from cloudy run finer than the grid stores are resampled onto
+    # the output resolution's wavelengths, which create_cloudy_inputs saved
+    output_lams = None
+    if get_output_resolution(fixed_photoionisation_params) is not None:
+        output_lams = read_cloudy_lams(
+            f"{cloudy_dir}/{new_grid_name}/{OUTPUT_LAMS_DIR}"
+        )
+
     # Now add spectra.
     if include_spectra:
         lam, spectra = add_spectra(
@@ -1663,6 +1697,7 @@ def create_synthesizer_grid(
             below_threshold=below_threshold,
             interpolations=interpolations,
             runs=runs,
+            output_lams=output_lams,
         )
         print("Added spectra")
         print(spectra.keys())

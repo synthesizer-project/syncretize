@@ -353,7 +353,13 @@ Keys
    * - ``CMB``, ``z``, ``cosmic_rays``
      - CMB heating at redshift ``z``, and background cosmic rays.
    * - ``resolution``
-     - Continuum resolution relative to Cloudy's default.
+     - Continuum resolution relative to Cloudy's default. Cloudy's grain
+       opacities must be compiled at it (see :doc:`reprocessing`).
+   * - ``output_resolution``
+     - The continuum resolution the grid's spectra are written at, if
+       coarser than ``resolution``: each model's spectra are resampled onto
+       that resolution's wavelengths. Blank or absent to write them at
+       ``resolution``.
    * - ``output_cont``, ``output_linelist``, ``iterate_to_convergence``
      - Save the continuum; the line list to save (a bundled name such as
        ``linelist-standard.dat`` or a path); iterate until converged.
