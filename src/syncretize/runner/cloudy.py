@@ -336,6 +336,52 @@ def cosmic_ray_stop(floor, stop_efrac):
     return math.log10(max(asked, equal))
 
 
+def last_electron_fraction(directory, name):
+    """Read the electron fraction of the last zone of a Cloudy run.
+
+    Args:
+        directory (str)
+            The directory holding the run.
+        name (str)
+            The run's input, without its extension.
+
+    Returns:
+        float
+            The electron fraction (n_e / n_H), or None when the run wrote
+            no overview.
+    """
+    # The overview's last zone: depth, Te, Htot, hden, eden, ...
+    try:
+        with open(os.path.join(directory, name + ".ovr")) as file:
+            zone = file.read().split("\n")[-2].split("\t")
+        return float(zone[4]) / float(zone[3])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def set_stop(directory, name, floor):
+    """Rewrite a model's electron fraction stop above a floor.
+
+    Args:
+        directory (str)
+            The directory holding the model's input.
+        name (str)
+            The model's input, without its extension.
+        floor (float)
+            The electron fraction (n_e / n_H) the gas beyond the nebula
+            keeps (see ``cosmic_ray_stop``).
+    """
+    path = os.path.join(directory, name + ".in")
+    with open(path) as file:
+        lines = file.readlines()
+    for i, line in enumerate(lines):
+        if line.startswith("stop efrac"):
+            stop = cosmic_ray_stop(floor, float(line.split()[2]))
+            lines[i] = f"stop efrac {stop:.4f}\n"
+    with open(path, "w") as file:
+        file.writelines(lines)
+
+
 def cosmic_ray_floor(directory, name, executable):
     """Measure the electron fraction cosmic rays alone give a model's gas.
 
@@ -365,21 +411,15 @@ def cosmic_ray_floor(directory, name, executable):
         env={**os.environ, "CLOUDY_DATA_PATH": f"{executable}/data/:./"},
     )
 
-    # The overview's last zone: depth, Te, Htot, hden, eden, ...
-    try:
-        with open(os.path.join(directory, twin + ".ovr")) as file:
-            zone = file.read().split("\n")[-2].split("\t")
-        return float(zone[4]) / float(zone[3])
-    except (OSError, IndexError, ValueError):
-        return None
+    return last_electron_fraction(directory, twin)
 
 
 def write_cosmic_ray_stop(directory, name, floor):
     """Rewrite a model's electron fraction stop for its cosmic ray floor.
 
     The model's ``stop efrac`` command is raised above the floor (see
-    ``cosmic_ray_stop``) and its star-free twin's input removed, which
-    marks the model as done.
+    ``set_stop``) and its star-free twin's input removed, which marks the
+    model as done.
 
     Args:
         directory (str)
@@ -389,15 +429,7 @@ def write_cosmic_ray_stop(directory, name, floor):
         floor (float)
             The electron fraction (n_e / n_H) cosmic rays alone sustain.
     """
-    path = os.path.join(directory, name + ".in")
-    with open(path) as file:
-        lines = file.readlines()
-    for i, line in enumerate(lines):
-        if line.startswith("stop efrac"):
-            stop = cosmic_ray_stop(floor, float(line.split()[2]))
-            lines[i] = f"stop efrac {stop:.4f}\n"
-    with open(path, "w") as file:
-        file.writelines(lines)
+    set_stop(directory, name, floor)
     os.remove(os.path.join(directory, name + "_floor.in"))
 
 
@@ -490,30 +522,49 @@ def run_model(cloudy_dir, model, executable, extensions, stop_at=None):
         if floor is None:
             return "failed", "crashed", "its cosmic ray floor run failed"
         write_cosmic_ray_stop(directory, photoionisation_index, floor)
-    process = subprocess.Popen(
-        [
-            os.path.join(executable, "source", "cloudy.exe"),
-            "-r",
-            photoionisation_index,
-        ],
-        cwd=directory,
-        env={**os.environ, "CLOUDY_DATA_PATH": f"{executable}/data/:./"},
-    )
-    try:
-        process.wait(
-            None if stop_at is None else max(0, stop_at - time.monotonic())
-        )
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
-        return "stopped", None, "stopped at the time limit"
     # Imported here: it imports synthesizer, which the watcher (using this
     # module's iteration) shouldn't wait for
-    from syncretize.cloudy.create_synthesizer_grid import cloudy_outcome
-
-    outcome, reason = cloudy_outcome(
-        os.path.join(directory, photoionisation_index), extensions
+    from syncretize.cloudy.create_synthesizer_grid import (
+        MAX_IONISING_LEFT,
+        cloudy_outcome,
+        ionising_photons_left,
     )
+
+    # A model is run again, once, if it ran away (see ran_away)
+    for rerun in (False, True):
+        process = subprocess.Popen(
+            [
+                os.path.join(executable, "source", "cloudy.exe"),
+                "-r",
+                photoionisation_index,
+            ],
+            cwd=directory,
+            env={**os.environ, "CLOUDY_DATA_PATH": f"{executable}/data/:./"},
+        )
+        try:
+            process.wait(
+                None if stop_at is None else max(0, stop_at - time.monotonic())
+            )
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            return "stopped", None, "stopped at the time limit"
+        outcome, reason = cloudy_outcome(
+            os.path.join(directory, photoionisation_index), extensions
+        )
+        if rerun or outcome != "unintended" or process.returncode != 0:
+            break
+
+        # It ran past the nebula's edge to the zone limit: its stop was
+        # under what the gas beyond the edge keeps, which its own last zone
+        # now gives, so it is run again with its stop raised above that
+        left = ionising_photons_left(
+            os.path.join(directory, photoionisation_index)
+        )
+        floor = last_electron_fraction(directory, photoionisation_index)
+        if left is None or left > MAX_IONISING_LEFT or floor is None:
+            break
+        set_stop(directory, photoionisation_index, floor)
     # Killed from outside (SIGKILL: e.g. out of memory): not its physics
     if process.returncode == -signal.SIGKILL:
         return "error", None, "killed by SIGKILL (e.g. out of memory)"

@@ -355,12 +355,13 @@ FAKE_CLOUDY = f"""#!{sys.executable}
 # applies) to what it does: "fail" (crash), "fail_once" (crash the first run
 # only), "qheat" (crash on Cloudy's grain quantum heating assertion unless
 # its input turns quantum heating off), "warn" (finish with a warning),
-# "nzone" (finish, stopped by the zone limit), "leaky" (finish with half
-# the ionising photons left), "no_lines" (exit OK without
+# "nzone" (finish, stopped by the zone limit), "runaway" (stopped by the
+# zone limit unless its stop is above the gas it ran into), "leaky" (finish
+# with half the ionising photons left), "no_lines" (exit OK without
 # lines), "no_output" (stop before writing anything, as when killed early),
 # "sleep" (take 0.5 s), "hang" (take a minute) or "killed" (SIGKILLed, as
 # when out of memory).
-import fnmatch, json, os, signal, sys, time
+import fnmatch, json, math, os, signal, sys, time
 j = sys.argv[2]
 model = os.path.basename(os.getcwd()) + "_" + j
 behaviours = json.loads(os.environ.get("FAKE_CLOUDY", "{{}}"))
@@ -389,6 +390,15 @@ if behaviour == "fail_once":
 if behaviour == "qheat":
     with open(j + ".in") as file:
         behaviour = "ok" if "no qheat" in file.read() else "qheat"
+if behaviour == "runaway":
+    # Runs to the zone limit through gas with an electron fraction of 0.3
+    # (written to its overview) unless its stop is above that
+    with open(j + ".in") as file:
+        stop = [float(ln.split()[2]) for ln in file if "stop efrac" in ln]
+    with open(j + ".ovr", "w") as file:
+        file.write("#depth\\tTe\\tHtot\\thden\\teden\\n")
+        file.write("1\\t1e4\\t1\\t1\\t0.3\\n")
+    behaviour = "ok" if stop[0] > math.log10(0.3) else "nzone"
 with open(j + ".out", "w") as file:
     file.write(os.environ["CLOUDY_DATA_PATH"] + "\\n")
     if behaviour == "fail":
@@ -708,6 +718,16 @@ def test_stop_is_raised_above_the_cosmic_ray_floor(tmp_path, monkeypatch):
         "unintended",
         "50% of the ionising photons left at the stop",
     )
+
+    # A run that reaches the zone limit beyond the nebula is run again with
+    # its stop raised above the gas it ran into
+    monkeypatch.setenv("FAKE_CLOUDY", json.dumps({"0_0": "runaway"}))
+    assert run_model(cloudy_dir, "0_0", executable, ["emergent_elin"])[1] == (
+        "clean"
+    )
+    with open(os.path.join(cloudy_dir, "0", "0.in")) as file:
+        stops = [ln for ln in file if ln.startswith("stop efrac")]
+    assert stops == ["stop efrac -0.4039\n"]
 
     # The rule itself: a low floor leaves the stop alone, however it is
     # given
