@@ -20,7 +20,12 @@ from syncretize.incident.builder import (
     table_point,
 )
 from syncretize.runner import Runner, perturb
-from syncretize.runner.cloudy import work
+from syncretize.runner.cloudy import (
+    cosmic_ray_stop,
+    run_model,
+    set_cosmic_ray_stops,
+    work,
+)
 from syncretize.runner.config import load_run, seconds, slurm_time
 from syncretize.runner.queue import Queue
 
@@ -350,7 +355,8 @@ FAKE_CLOUDY = f"""#!{sys.executable}
 # applies) to what it does: "fail" (crash), "fail_once" (crash the first run
 # only), "qheat" (crash on Cloudy's grain quantum heating assertion unless
 # its input turns quantum heating off), "warn" (finish with a warning),
-# "nzone" (finish, stopped by the zone limit), "no_lines" (exit OK without
+# "nzone" (finish, stopped by the zone limit), "leaky" (finish with half
+# the ionising photons left), "no_lines" (exit OK without
 # lines), "no_output" (stop before writing anything, as when killed early),
 # "sleep" (take 0.5 s), "hang" (take a minute) or "killed" (SIGKILLed, as
 # when out of memory).
@@ -362,6 +368,14 @@ behaviour = next(
     (b for key, b in behaviours.items() if fnmatch.fnmatch(model, key)),
     None,
 )
+# A model's star-free twin only writes its overview (see FLOOR, the electron
+# fraction it settles at)
+if j.endswith("_floor"):
+    with open(j + ".ovr", "w") as file:
+        file.write("#depth\\tTe\\tHtot\\thden\\teden\\n")
+        floor = os.environ.get("FLOOR", "0.1")
+        file.write("1\\t1e4\\t1\\t1\\t" + floor + "\\n")
+    sys.exit(0)
 if behaviour == "sleep":
     time.sleep(0.5)
 if behaviour == "hang":
@@ -405,7 +419,9 @@ with open(j + ".cont", "w") as cont, open(j + ".refl", "w") as refl:
     for k in range(500):
         lam = 1e6 * 1e-5 ** (k / 499)
         incident = 1e40 * (lam / 1e3) ** -1 * math.exp(-300 / lam)
-        columns = [lam] + [f * incident for f in (1, 0.5, 0.1, 0.6, 0.01,
+        # No ionising photons get through, unless the model is "leaky"
+        through = 0.5 if lam > 912 or behaviour == "leaky" else 0
+        columns = [lam] + [f * incident for f in (1, through, 0.1, 0.6, 0.01,
                                                   0.61, 0, 0.01)]
         cont.write("\\t".join(f"{{x:.18e}}" for x in columns) + "\\n")
         refl.write("\\t".join(f"{{x:.18e}}" for x in [lam] * 4 + [0.01]))
@@ -661,6 +677,54 @@ def run_worker(section, deadline, stop_at, max_retries=2):
         record_file=section._path("state", "1.jsonl"),
         deadline=now + deadline,
         stop_at=now + stop_at,
+    )
+
+
+def test_stop_is_raised_above_the_cosmic_ray_floor(tmp_path, monkeypatch):
+    """Setting up raises the stops of models with cosmic rays."""
+    # A floor of 0.1 puts the equal ionisation point above the stop of 0.01
+    section, queue = set_up_run(tmp_path, monkeypatch, {})
+    cloudy_dir = section._load_state()["cloudy_dir"]
+    with open(os.path.join(cloudy_dir, "0", "0.in")) as file:
+        stops = [ln for ln in file if ln.startswith("stop efrac")]
+    assert stops == ["stop efrac -0.8589\n"]
+
+    # Models sharing their gas share a floor: far fewer twins ran than
+    # there are models, and no twin is left waiting
+    with open(os.path.join(cloudy_dir, "cosmic_ray_floors.json")) as file:
+        table = json.load(file)
+    assert 0 < len(table) < len(queue.states())
+    assert set(table.values()) == {0.1}
+    assert not list(Path(cloudy_dir).glob("*/*_floor.in"))
+
+    # A run that stops with ionising photons left is flagged as stopped
+    # for an unintended reason
+    executable = section.cloudy["executable"]
+    assert run_model(cloudy_dir, "0_0", executable, ["emergent_elin"])[1] == (
+        "clean"
+    )
+    monkeypatch.setenv("FAKE_CLOUDY", json.dumps({"0_0": "leaky"}))
+    assert run_model(cloudy_dir, "0_0", executable, ["emergent_elin"])[1:] == (
+        "unintended",
+        "50% of the ionising photons left at the stop",
+    )
+
+    # The rule itself: a low floor leaves the stop alone, however it is
+    # given
+    assert cosmic_ray_stop(1e-4, -2) == -2
+    assert cosmic_ray_stop(1e-4, 0.01) == -2
+
+    # A model whose twin does not finish keeps it, and fails when run
+    Path(cloudy_dir, "0", "0_floor.in").write_text("hden 0 log\n")
+    monkeypatch.setenv("FLOOR", "nonsense")
+    assert set_cosmic_ray_stops(cloudy_dir, section.cloudy["executable"]) == (
+        0,
+        1,
+    )
+    assert run_model(cloudy_dir, "0_0", section.cloudy["executable"], []) == (
+        "failed",
+        "crashed",
+        "its cosmic ray floor run failed",
     )
 
 

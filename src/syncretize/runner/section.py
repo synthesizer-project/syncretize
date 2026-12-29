@@ -46,7 +46,7 @@ from syncretize.cloudy.create_synthesizer_grid import (
 from syncretize.cloudy.utils import get_cloudy_params, resolve_param_file
 from syncretize.grid_io import write_cloudy_build, write_run_config
 from syncretize.runner import perturb, remedy, slurm
-from syncretize.runner.cloudy import model_path
+from syncretize.runner.cloudy import model_path, set_cosmic_ray_stops
 from syncretize.runner.cloudy import work as run_models
 from syncretize.runner.config import (
     STOP_BEFORE,
@@ -166,6 +166,7 @@ class Section(Stages):
                 cloudy["extra_config"],
             )
         cloudy_dir = self._path("cloudy", name)
+        self._set_cosmic_ray_stops(cloudy_dir)
         # Incident points below the ionising luminosity threshold get no
         # Cloudy runs
         with open(os.path.join(cloudy_dir, "grid_points.json")) as file:
@@ -463,6 +464,28 @@ class Section(Stages):
         )
         return "work"
 
+    def _set_cosmic_ray_stops(self, cloudy_dir):
+        """Raise the stops of newly written models above cosmic rays.
+
+        Models with cosmic rays and an electron fraction stop are written
+        with a star-free twin; this runs the distinct ones and sets every
+        such model's stop (see ``cloudy.set_cosmic_ray_stops``).
+
+        Args:
+            cloudy_dir (str)
+                The directory holding the Cloudy inputs.
+        """
+        start = time.monotonic()
+        n_set, n_run = set_cosmic_ray_stops(
+            cloudy_dir, self.cloudy["executable"]
+        )
+        if n_set or n_run:
+            log.info(
+                f"Set the electron fraction stop of {n_set} models above "
+                f"their cosmic ray floor, from {n_run} star-free Cloudy "
+                f"runs, in {took(start)}"
+            )
+
     def _remedy(self):
         """Fill grid points from remedied runs that worked, and queue the
         next remedy of those that crashed (see ``syncretize.runner.remedy``).
@@ -502,6 +525,7 @@ class Section(Stages):
             write_perturbed_input,
         )
         if runs:
+            self._set_cosmic_ray_stops(cloudy_dir)
             self.queue.add(runs)
             for run in runs:
                 models.setdefault(run, {"state": "todo", "attempts": []})
@@ -635,6 +659,7 @@ class Section(Stages):
             write_perturbed_input,
         )
         if runs:
+            self._set_cosmic_ray_stops(cloudy_dir)
             self.queue.add(runs)
             models = self._load_models()
             for run in runs:

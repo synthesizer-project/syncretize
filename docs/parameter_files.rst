@@ -346,7 +346,9 @@ Keys
      - Inner radius in pc (not log), spherical geometry only.
    * - ``stop_T``, ``stop_efrac``, ``stop_column_density``
      - Stopping criteria: temperature (K), electron fraction (log), and
-       log10(N_H/cm\ :sup:`-2`).
+       log10(N_H/cm\ :sup:`-2`). With ``cosmic_rays`` the runner raises
+       ``stop_efrac`` where cosmic rays alone keep the gas more ionised
+       than it (see :ref:`the nebula's edge <nebula-edge>`).
    * - ``T_floor``, ``turbulence``, ``covering_factor``, ``nend``
      - Temperature floor (K), turbulence (km/s), covering factor and maximum
        number of zones.

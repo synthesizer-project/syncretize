@@ -214,6 +214,26 @@ are:
 Check this mask before using or publishing a grid: interpolating over a grid
 with NaN points gives NaN for anything that touches them.
 
+.. _nebula-edge:
+
+The nebula's edge
+-----------------
+
+A model should stop where its star's ionising photons have run out. With
+cosmic rays the gas beyond that is still ionised, at low density by more
+than ``stop_efrac``, which is then never reached: Cloudy runs on through
+the ambient gas to its zone limit. So when a model has ``cosmic_rays`` and
+``stop_efrac``, setting up first runs a star-free copy of each distinct gas
+(its abundances, grains and density) held at 10\ :sup:`4` K, a few seconds
+each, to measure the electron fraction cosmic rays alone give it. These are
+kept in ``cosmic_ray_floors.json`` beside the Cloudy inputs. Each model's
+stop is then the larger of ``stop_efrac`` and the electron fraction at
+which the star ionises hydrogen as fast as the cosmic rays do.
+
+Every run stopped by its electron fraction is then checked: one with over
+1% of the star's ionising photons left stopped inside the nebula, and is
+recorded as ``unintended`` (and flagged in the grid's ``quality``).
+
 Remedies
 --------
 

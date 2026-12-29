@@ -488,6 +488,50 @@ def check_if_failed(
     return None
 
 
+#: The largest fraction of its ionising photons a star may have left where
+#: a run stops on its electron fraction: more, and the run stopped inside
+#: the nebula
+MAX_IONISING_LEFT = 0.01
+
+
+def ionising_photons_left(model):
+    """Get the fraction of the star's ionising photons left where a run ends.
+
+    A nebula ends where the star's ionising photons have run out. This is
+    the number of photons above 1 Ryd in the transmitted incident light
+    over the number in the incident light, from the run's .cont file.
+
+    Args:
+        model (str)
+            The model, including path.
+
+    Returns:
+        float
+            The fraction left, or None for a run that isn't stopped by its
+            electron fraction (a column density stop, say, is meant to let
+            photons through) or whose star has no ionising photons.
+    """
+    with open(model + ".in") as file:
+        text = file.read()
+    if "stop efrac" not in text or "stop column density" in text:
+        return None
+
+    # Wavelength (Angstrom), incident and transmitted incident nu L_nu
+    lam, incident, transmitted = np.loadtxt(
+        model + ".cont", usecols=(0, 1, 2), unpack=True
+    )
+    ionising = lam < 911.75
+    if incident[ionising].sum() == 0:
+        return None
+
+    # A photon number per ln(wavelength) is nu L_nu / (h nu), so each is
+    # weighted by its wavelength
+    ln_lam = np.log(lam[ionising])
+    return np.trapezoid((transmitted * lam)[ionising], ln_lam) / np.trapezoid(
+        (incident * lam)[ionising], ln_lam
+    )
+
+
 def cloudy_outcome(model_to_check, extensions_to_check=["emergent_elin"]):
     """
     How a Cloudy run went: crashed, or finished cleanly or with caveats.
@@ -501,7 +545,8 @@ def cloudy_outcome(model_to_check, extensions_to_check=["emergent_elin"]):
     Returns:
         (str, str)
             The outcome, "crashed" (see ``check_if_failed``), "unintended"
-            (finished, but Cloudy stopped for an unintended reason),
+            (finished, but Cloudy stopped for an unintended reason, or
+            with over ``MAX_IONISING_LEFT`` of the ionising photons left),
             "warnings" (finished with warnings) or "clean", and why: the
             crash, the stop or "<n> warnings" (None when clean).
     """
@@ -512,6 +557,14 @@ def cloudy_outcome(model_to_check, extensions_to_check=["emergent_elin"]):
         file.seek(0, os.SEEK_END)
         file.seek(max(0, file.tell() - 1000))
         warnings = WARNINGS.search(file.read().decode(errors="replace"))
+    # A run that stopped with ionising photons still left stopped inside
+    # the nebula, whatever Cloudy made of it
+    left = ionising_photons_left(model_to_check)
+    if left is not None and left > MAX_IONISING_LEFT:
+        return (
+            "unintended",
+            f"{100 * left:.2g}% of the ionising photons left at the stop",
+        )
     if not warnings:
         return "clean", None
     # The stop's warning is in the last iteration's report, well before the

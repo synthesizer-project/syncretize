@@ -128,6 +128,17 @@ class ShapeCommands:
         return shape_commands
 
 
+#: What a model's star-free twin is called: <model name> + this
+FLOOR_SUFFIX = "_floor"
+
+#: log10 of the twin's ionisation parameter, low enough to ionise nothing
+FLOOR_LOG10U = -12.0
+
+#: log10 of the column density (cm^-2) the twin runs to: the electron
+#: fraction rises with depth over the first zones, then settles
+FLOOR_LOG10_COLUMN = 21
+
+
 def create_cloudy_input(
     model_name,
     shape_commands,
@@ -443,6 +454,32 @@ def create_cloudy_input(
     if params["covering_factor"] is not None:
         cinput.append(f"covering factor {params['covering_factor']} linear\n")
 
+    # Cosmic rays keep gas ionised with no star at all, at low density by
+    # more than stop_efrac, so the stop would never be met. The runner
+    # measures that electron fraction with this star-free twin of the model
+    # (a slab held at 1e4 K, about what the gas beyond a nebula is heated to)
+    # and raises the model's stop above it (see
+    # syncretize.runner.cloudy.cosmic_ray_stop).
+    floor_input = None
+    if params["cosmic_rays"] and params["stop_efrac"] is not None:
+        # The model so far, with the star turned down until it ionises
+        # nothing (to U = 1e-12)
+        floor_input = []
+        for line in cinput:
+            if line.startswith("ionization parameter"):
+                line = f"ionization parameter = {FLOOR_LOG10U:.3f}\n"
+            if line.startswith("Q(H)"):
+                log10q = float(line.split("=")[1])
+                log10q += FLOOR_LOG10U - log10ionisation_parameter
+                line = f"Q(H) = {log10q}\n"
+            floor_input.append(line)
+        floor_input += [
+            "constant temperature 4\n",
+            f"stop column density {FLOOR_LOG10_COLUMN}\n",
+            "stop temperature off\n",
+            f'save overview "{model_name}{FLOOR_SUFFIX}.ovr" last\n',
+        ]
+
     # Processing commands
     if params["iterate_to_convergence"]:
         cinput.append("iterate to convergence\n")
@@ -530,6 +567,11 @@ def create_cloudy_input(
     if output_dir is not None:
         print(f"created input file: {output_dir}/{model_name}.in")
         open(f"{output_dir}/{model_name}.in", "w").writelines(cinput)
+        # and its star-free twin, if it has one
+        if floor_input is not None:
+            open(
+                f"{output_dir}/{model_name}{FLOOR_SUFFIX}.in", "w"
+            ).writelines(floor_input)
 
     return cinput
 

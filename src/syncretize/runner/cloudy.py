@@ -9,7 +9,10 @@ Each worker appends a line to its record file (JSON lines) for every model
 it runs; the finish stage gathers these into the run's models.json.
 """
 
+import glob
+import hashlib
 import json
+import math
 import os
 import re
 import signal
@@ -304,6 +307,152 @@ def iteration(path, size=65536):
     return int(matches[-1][0]), most
 
 
+def cosmic_ray_stop(floor, stop_efrac):
+    """Get the electron fraction stop of a model with cosmic rays.
+
+    Cosmic rays alone hold warm gas at the electron fraction ``floor``. A
+    stop below that is never met: Cloudy runs on through the ambient gas
+    beyond the nebula to its zone limit. So the stop is raised to the
+    electron fraction at which the star ionises hydrogen as fast as the
+    cosmic rays do, where the nebula gives way to the ambient gas. In
+    ionisation balance x^2 / (1 - x) is proportional to the ionisation
+    rate, so that is the x at twice the floor's x^2 / (1 - x).
+
+    Args:
+        floor (float)
+            The electron fraction (n_e / n_H) cosmic rays alone sustain.
+        stop_efrac (float)
+            The model's own stop, as Cloudy's ``stop efrac`` reads it: a
+            log when zero or below, linear otherwise.
+
+    Returns:
+        float
+            The log10 electron fraction to stop at: the model's own stop,
+            or the raised one when that is higher.
+    """
+    rate = 2 * floor**2 / (1 - floor)
+    equal = (-rate + (rate * rate + 4 * rate) ** 0.5) / 2
+    asked = 10**stop_efrac if stop_efrac <= 0 else stop_efrac
+    return math.log10(max(asked, equal))
+
+
+def cosmic_ray_floor(directory, name, executable):
+    """Measure the electron fraction cosmic rays alone give a model's gas.
+
+    Runs the model's star-free twin (``<name>_floor.in``, written with the
+    model's input when it has cosmic rays and an electron fraction stop)
+    and reads the electron fraction it settles at. The twin takes seconds.
+
+    Args:
+        directory (str)
+            The directory holding the model's input.
+        name (str)
+            The model's input, without its extension.
+        executable (str)
+            The Cloudy build directory, holding source/cloudy.exe and data/.
+
+    Returns:
+        float
+            The electron fraction (n_e / n_H), or None when the twin did
+            not finish.
+    """
+    twin = name + "_floor"
+
+    # A Cloudy that cannot be started raises here, as it does for a model
+    subprocess.run(
+        [os.path.join(executable, "source", "cloudy.exe"), "-r", twin],
+        cwd=directory,
+        env={**os.environ, "CLOUDY_DATA_PATH": f"{executable}/data/:./"},
+    )
+
+    # The overview's last zone: depth, Te, Htot, hden, eden, ...
+    try:
+        with open(os.path.join(directory, twin + ".ovr")) as file:
+            zone = file.read().split("\n")[-2].split("\t")
+        return float(zone[4]) / float(zone[3])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def write_cosmic_ray_stop(directory, name, floor):
+    """Rewrite a model's electron fraction stop for its cosmic ray floor.
+
+    The model's ``stop efrac`` command is raised above the floor (see
+    ``cosmic_ray_stop``) and its star-free twin's input removed, which
+    marks the model as done.
+
+    Args:
+        directory (str)
+            The directory holding the model's input.
+        name (str)
+            The model's input, without its extension.
+        floor (float)
+            The electron fraction (n_e / n_H) cosmic rays alone sustain.
+    """
+    path = os.path.join(directory, name + ".in")
+    with open(path) as file:
+        lines = file.readlines()
+    for i, line in enumerate(lines):
+        if line.startswith("stop efrac"):
+            stop = cosmic_ray_stop(floor, float(line.split()[2]))
+            lines[i] = f"stop efrac {stop:.4f}\n"
+    with open(path, "w") as file:
+        file.writelines(lines)
+    os.remove(os.path.join(directory, name + "_floor.in"))
+
+
+def set_cosmic_ray_stops(cloudy_dir, executable):
+    """Raise the stop of every model with cosmic rays above their floor.
+
+    The floor only depends on the gas (its abundances, grains and density),
+    not on the star, so models share it: each distinct star-free twin is
+    run once (see ``cosmic_ray_floor``) and kept in the lookup table
+    ``<cloudy_dir>/cosmic_ray_floors.json``, keyed by the twin's input.
+    Each model's ``stop efrac`` command is then rewritten (see
+    ``cosmic_ray_stop``) and its twin's input removed, which marks it done.
+    A model whose twin did not finish keeps it, and its worker tries again.
+
+    Args:
+        cloudy_dir (str)
+            The directory holding the Cloudy inputs.
+        executable (str)
+            The Cloudy build directory, holding source/cloudy.exe and data/.
+
+    Returns:
+        (int, int)
+            How many models had their stop set, and how many twins ran.
+    """
+    table_path = os.path.join(cloudy_dir, "cosmic_ray_floors.json")
+    table = {}
+    if os.path.exists(table_path):
+        with open(table_path) as file:
+            table = json.load(file)
+    n_set = n_run = 0
+    for twin in sorted(glob.glob(os.path.join(cloudy_dir, "*", "*_floor.in"))):
+        directory, name = os.path.split(twin[: -len("_floor.in")])
+
+        # Twins differ only in the file their overview is saved to
+        with open(twin) as file:
+            text = "".join(ln for ln in file if not ln.startswith("save"))
+        key = hashlib.sha1(text.encode()).hexdigest()
+        if key not in table:
+            # A Cloudy that cannot be started here is left to the workers,
+            # which measure the floor of any model still with its twin
+            try:
+                floor = cosmic_ray_floor(directory, name, executable)
+            except OSError:
+                break
+            n_run += 1
+            if floor is None:
+                continue
+            table[key] = floor
+        write_cosmic_ray_stop(directory, name, table[key])
+        n_set += 1
+    with open(table_path, "w") as file:
+        json.dump(table, file, indent=1)
+    return n_set, n_run
+
+
 def run_model(cloudy_dir, model, executable, extensions, stop_at=None):
     """Run one Cloudy model.
 
@@ -331,6 +480,16 @@ def run_model(cloudy_dir, model, executable, extensions, stop_at=None):
     directory, photoionisation_index = os.path.split(
         model_path(cloudy_dir, model)
     )
+    # A model that still has its star-free twin never had its stop raised
+    # above what cosmic rays alone ionise (see set_cosmic_ray_stops): that
+    # is done first, and without it the run cannot be trusted
+    if os.path.exists(
+        os.path.join(directory, photoionisation_index + "_floor.in")
+    ):
+        floor = cosmic_ray_floor(directory, photoionisation_index, executable)
+        if floor is None:
+            return "failed", "crashed", "its cosmic ray floor run failed"
+        write_cosmic_ray_stop(directory, photoionisation_index, floor)
     process = subprocess.Popen(
         [
             os.path.join(executable, "source", "cloudy.exe"),
