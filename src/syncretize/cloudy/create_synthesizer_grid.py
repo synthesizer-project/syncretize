@@ -557,6 +557,15 @@ def cloudy_outcome(model_to_check, extensions_to_check=["emergent_elin"]):
         file.seek(0, os.SEEK_END)
         file.seek(max(0, file.tell() - 1000))
         warnings = WARNINGS.search(file.read().decode(errors="replace"))
+    # The stop's warning is in the last iteration's report, well before the
+    # end: only runs with warnings are read in full
+    if warnings:
+        with open(model_to_check + ".out", "rb") as file:
+            text = file.read().decode(errors="replace")
+        if "stopped for unintended reasons" in text:
+            stops = STOPPED.findall(text)
+            return "unintended", stops[-1].strip() if stops else "unintended"
+
     # A run that stopped with ionising photons still left stopped inside
     # the nebula, whatever Cloudy made of it
     left = ionising_photons_left(model_to_check)
@@ -567,13 +576,6 @@ def cloudy_outcome(model_to_check, extensions_to_check=["emergent_elin"]):
         )
     if not warnings:
         return "clean", None
-    # The stop's warning is in the last iteration's report, well before the
-    # end: only runs with warnings are read in full
-    with open(model_to_check + ".out", "rb") as file:
-        text = file.read().decode(errors="replace")
-    if "stopped for unintended reasons" in text:
-        stops = STOPPED.findall(text)
-        return "unintended", stops[-1].strip() if stops else "unintended"
     return "warnings", f"{warnings.group(1)} warnings"
 
 

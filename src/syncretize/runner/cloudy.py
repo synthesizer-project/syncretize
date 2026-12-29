@@ -30,6 +30,11 @@ from syncretize.runner.queue import Queue
 #: libyaml's loader where PyYAML has it (ten times faster than its own)
 YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
+#: The zone limit written for models with cosmic rays and an electron
+#: fraction stop (see ``syncretize.cloudy.cloudy23.DEFAULT_NEND``); removing
+#: it gives a model Cloudy's own limit of 1400 zones
+DEFAULT_NEND_LINE = "set nend 600\n"
+
 #: A worker claims a model only if, before it stops its runs, it has this
 #: many times its longest run so far
 CLAIM_TIME_FACTOR = 1.5
@@ -530,8 +535,12 @@ def run_model(cloudy_dir, model, executable, extensions, stop_at=None):
         ionising_photons_left,
     )
 
-    # A model is run again, once, if it ran away (see ran_away)
-    for rerun in (False, True):
+    # A model stopped by the zone limit is run again: once with its stop
+    # raised if it ran past the nebula's edge, and once with the limit
+    # lifted if it had not reached the edge
+    path = os.path.join(directory, photoionisation_index)
+    raised = lifted = False
+    while True:
         process = subprocess.Popen(
             [
                 os.path.join(executable, "source", "cloudy.exe"),
@@ -549,22 +558,36 @@ def run_model(cloudy_dir, model, executable, extensions, stop_at=None):
             process.kill()
             process.wait()
             return "stopped", None, "stopped at the time limit"
-        outcome, reason = cloudy_outcome(
-            os.path.join(directory, photoionisation_index), extensions
-        )
-        if rerun or outcome != "unintended" or process.returncode != 0:
+        outcome, reason = cloudy_outcome(path, extensions)
+        if (
+            outcome != "unintended"
+            or "zones reached" not in reason
+            or process.returncode != 0
+        ):
+            break
+        left = ionising_photons_left(path)
+        floor = last_electron_fraction(directory, photoionisation_index)
+        if left is None or floor is None:
             break
 
-        # It ran past the nebula's edge to the zone limit: its stop was
-        # under what the gas beyond the edge keeps, which its own last zone
-        # now gives, so it is run again with its stop raised above that
-        left = ionising_photons_left(
-            os.path.join(directory, photoionisation_index)
-        )
-        floor = last_electron_fraction(directory, photoionisation_index)
-        if left is None or left > MAX_IONISING_LEFT or floor is None:
+        # No ionising photons left: it ran past the edge, so its stop was
+        # under what the gas beyond keeps, which its own last zone gives
+        if left <= MAX_IONISING_LEFT and not raised:
+            set_stop(directory, photoionisation_index, floor)
+            raised = True
+
+        # Photons left: the nebula is deeper than the default zone limit
+        elif left > MAX_IONISING_LEFT and not lifted:
+            with open(path + ".in") as file:
+                lines = file.readlines()
+            if DEFAULT_NEND_LINE not in lines:
+                break
+            lines.remove(DEFAULT_NEND_LINE)
+            with open(path + ".in", "w") as file:
+                file.writelines(lines)
+            lifted = True
+        else:
             break
-        set_stop(directory, photoionisation_index, floor)
     # Killed from outside (SIGKILL: e.g. out of memory): not its physics
     if process.returncode == -signal.SIGKILL:
         return "error", None, "killed by SIGKILL (e.g. out of memory)"

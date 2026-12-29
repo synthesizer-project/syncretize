@@ -357,7 +357,9 @@ FAKE_CLOUDY = f"""#!{sys.executable}
 # its input turns quantum heating off), "warn" (finish with a warning),
 # "nzone" (finish, stopped by the zone limit), "runaway" (stopped by the
 # zone limit unless its stop is above the gas it ran into), "leaky" (finish
-# with half the ionising photons left), "no_lines" (exit OK without
+# with half the ionising photons left), "deep" (stopped by the zone limit
+# with half of them left while it has the default limit), "no_lines" (exit
+# OK without
 # lines), "no_output" (stop before writing anything, as when killed early),
 # "sleep" (take 0.5 s), "hang" (take a minute) or "killed" (SIGKILLed, as
 # when out of memory).
@@ -390,6 +392,15 @@ if behaviour == "fail_once":
 if behaviour == "qheat":
     with open(j + ".in") as file:
         behaviour = "ok" if "no qheat" in file.read() else "qheat"
+if behaviour == "deep":
+    # Stopped by the zone limit, half its ionising photons left, while its
+    # input has the default limit
+    with open(j + ".in") as file:
+        limited = "set nend" in file.read()
+    with open(j + ".ovr", "w") as file:
+        file.write("#depth\\tTe\\tHtot\\thden\\teden\\n")
+        file.write("1\\t1e4\\t1\\t1\\t0.9\\n")
+    behaviour = "deep" if limited else "ok"
 if behaviour == "runaway":
     # Runs to the zone limit through gas with an electron fraction of 0.3
     # (written to its overview) unless its stop is above that
@@ -411,11 +422,11 @@ with open(j + ".out", "w") as file:
         file.write("[0x4a0715] _start -- ??:?\\n")
         sys.exit(1)
     file.write(" Start Iteration Number 2\\n Iteration 2 of 10.\\n")
-    if behaviour == "nzone":
+    if behaviour in ("nzone", "deep"):
         file.write("W-Calculation stopped because default number of zones ")
         file.write("reached.\\n >>>> The calculation stopped for ")
         file.write("unintended reasons.\\n")
-    if behaviour in ("warn", "nzone"):
+    if behaviour in ("warn", "nzone", "deep"):
         file.write(" Cloudy ends: 1400 zones, 2 iterations, 1 warning.\\n")
         file.write(" [Stop in cdMain, something went wrong]\\n")
     else:
@@ -430,7 +441,7 @@ with open(j + ".cont", "w") as cont, open(j + ".refl", "w") as refl:
         lam = 1e6 * 1e-5 ** (k / 499)
         incident = 1e40 * (lam / 1e3) ** -1 * math.exp(-300 / lam)
         # No ionising photons get through, unless the model is "leaky"
-        through = 0.5 if lam > 912 or behaviour == "leaky" else 0
+        through = 0.5 if lam > 912 or behaviour in ("leaky", "deep") else 0
         columns = [lam] + [f * incident for f in (1, through, 0.1, 0.6, 0.01,
                                                   0.61, 0, 0.01)]
         cont.write("\\t".join(f"{{x:.18e}}" for x in columns) + "\\n")
@@ -728,6 +739,15 @@ def test_stop_is_raised_above_the_cosmic_ray_floor(tmp_path, monkeypatch):
     with open(os.path.join(cloudy_dir, "0", "0.in")) as file:
         stops = [ln for ln in file if ln.startswith("stop efrac")]
     assert stops == ["stop efrac -0.4039\n"]
+
+    # A run stopped by the zone limit with ionising photons left has that
+    # limit lifted, and is run once more
+    monkeypatch.setenv("FAKE_CLOUDY", json.dumps({"0_0": "deep"}))
+    assert run_model(cloudy_dir, "0_0", executable, ["emergent_elin"])[1] == (
+        "clean"
+    )
+    with open(os.path.join(cloudy_dir, "0", "0.in")) as file:
+        assert "set nend" not in file.read()
 
     # The rule itself: a low floor leaves the stop alone, however it is
     # given

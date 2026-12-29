@@ -234,9 +234,12 @@ Every run stopped by its electron fraction is then checked: one with over
 1% of the star's ionising photons left stopped inside the nebula, and is
 recorded as ``unintended`` (and flagged in the grid's ``quality``).
 
-A model that still runs past the edge to the zone limit (no ionising
-photons left, but its stop never reached) is run again at once, with its
-stop raised above the electron fraction of its own last zone.
+These models get a zone limit of 600 (``set nend``; Cloudy's own is 1400)
+unless ``nend`` is set, so one whose stop is never reached ends sooner. A
+model stopped by the zone limit is run again at once: with no ionising
+photons left it ran past the edge, and its stop is raised above the
+electron fraction of its own last zone; with photons left the nebula is
+deeper than the limit, which is lifted.
 
 Remedies
 --------

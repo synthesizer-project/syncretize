@@ -63,3 +63,7 @@ def test_cosmic_ray_floor_twin(tmp_path, cosmic_rays, expected):
         assert "hden 0.0 log\n" in text
         assert "constant temperature 4\nstop column density 21\n" in text
         assert "stop efrac" not in text
+
+    # and the model itself gets the lower zone limit
+    limited = "set nend 600\n" in (tmp_path / "model.in").read_text()
+    assert limited == expected

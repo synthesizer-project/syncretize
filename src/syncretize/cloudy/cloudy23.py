@@ -134,6 +134,10 @@ FLOOR_SUFFIX = "_floor"
 #: log10 of the twin's ionisation parameter, low enough to ionise nothing
 FLOOR_LOG10U = -12.0
 
+#: The zone limit of a model with cosmic rays and an electron fraction stop,
+#: unless it sets nend (Cloudy's own default is 1400)
+DEFAULT_NEND = 600
+
 #: log10 of the column density (cm^-2) the twin runs to: the electron
 #: fraction rises with depth over the first zones, then settles
 FLOOR_LOG10_COLUMN = 21
@@ -501,6 +505,11 @@ def create_cloudy_input(
 
     if params["nend"] is not None:
         cinput.append(f"set nend {params['nend']}\n")
+    elif floor_input is not None:
+        # A model whose stop is under what cosmic rays ionise runs on to
+        # the zone limit: a lower limit ends that sooner. The runner lifts
+        # it for a model that needs more (see syncretize.runner.cloudy)
+        cinput.append(f"set nend {DEFAULT_NEND}\n")
 
     # --- output commands
 
