@@ -1396,6 +1396,17 @@ class Section(Stages):
                 f"{duration(times[int(0.95 * (len(times) - 1))])}, longest "
                 f"{duration(longest['seconds'])} ({longest['model']})"
             )
+
+        # Models that reached the zone limit and were run again in place
+        for why in ("stop raised", "zone limit lifted"):
+            again = sorted(
+                r["model"] for r in runs if why in r.get("reruns", [])
+            )
+            if again:
+                log.info(
+                    f"{len(again)} models reached the zone limit and were "
+                    f"run again with their {why}: {', '.join(again)}"
+                )
         failures = self._load_state().get("failures", {})
         models = {r["model"] for r in records}
         self._log_failures(

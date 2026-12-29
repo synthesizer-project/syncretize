@@ -239,7 +239,8 @@ unless ``nend`` is set, so one whose stop is never reached ends sooner. A
 model stopped by the zone limit is run again at once: with no ionising
 photons left it ran past the edge, and its stop is raised above the
 electron fraction of its own last zone; with photons left the nebula is
-deeper than the limit, which is lifted.
+deeper than the limit, which is lifted. ``run.log`` lists the models run
+again either way when their round finishes.
 
 Remedies
 --------

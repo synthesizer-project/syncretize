@@ -155,13 +155,13 @@ def work(
                 )
                 start = time.monotonic()
                 try:
-                    result, outcome, reason = run_model(
+                    result, outcome, reason, reruns = run_model(
                         cloudy_dir, model, executable, extensions, stop_at
                     )
                 except Exception as error:
                     # Not the model's failure: put back (not left claimed,
                     # which the finish job would take as out of time)
-                    result, outcome = "error", None
+                    result, outcome, reruns = "error", None, []
                     reason = f"couldn't run it: {error!r}"
                 attempts, requeued = None, False
                 if result == "done":
@@ -178,6 +178,7 @@ def work(
                     "result": result,
                     "outcome": outcome,
                     "reason": reason,
+                    "reruns": reruns,
                     "attempt": attempts,
                     "requeued": requeued,
                     "started": started,
@@ -447,7 +448,10 @@ def set_cosmic_ray_stops(cloudy_dir, executable):
     ``<cloudy_dir>/cosmic_ray_floors.json``, keyed by the twin's input.
     Each model's ``stop efrac`` command is then rewritten (see
     ``cosmic_ray_stop``) and its twin's input removed, which marks it done.
-    A model whose twin did not finish keeps it, and its worker tries again.
+    A twin can crash on its own star's spectrum, which Cloudy still reads:
+    its model takes the floor another model's twin measured for the same
+    gas. A model with no such twin keeps its own, and its worker tries
+    again.
 
     Args:
         cloudy_dir (str)
@@ -465,6 +469,7 @@ def set_cosmic_ray_stops(cloudy_dir, executable):
         with open(table_path) as file:
             table = json.load(file)
     n_set = n_run = 0
+    crashed = []
     for twin in sorted(glob.glob(os.path.join(cloudy_dir, "*", "*_floor.in"))):
         directory, name = os.path.split(twin[: -len("_floor.in")])
 
@@ -481,10 +486,17 @@ def set_cosmic_ray_stops(cloudy_dir, executable):
                 break
             n_run += 1
             if floor is None:
+                crashed.append((directory, name, key))
                 continue
             table[key] = floor
         write_cosmic_ray_stop(directory, name, table[key])
         n_set += 1
+
+    # A crashed twin's gas may have been measured by a later twin
+    for directory, name, key in crashed:
+        if key in table:
+            write_cosmic_ray_stop(directory, name, table[key])
+            n_set += 1
     with open(table_path, "w") as file:
         json.dump(table, file, indent=1)
     return n_set, n_run
@@ -506,13 +518,14 @@ def run_model(cloudy_dir, model, executable, extensions, stop_at=None):
             The ``time.monotonic()`` at which it is stopped, or None.
 
     Returns:
-        (str, str, str)
+        (str, str, str, list of str)
             "done", "failed", "stopped" (still running at ``stop_at``) or
             "error" (killed from outside, e.g. out of memory); how Cloudy's
             run went (see ``cloudy_outcome``: "crashed" when failed, "clean",
             "warnings" or "unintended" when done, None when stopped or
-            killed); and why (the crash, the unintended stop or the
-            warnings; None when clean).
+            killed); why (the crash, the unintended stop or the warnings;
+            None when clean); and why it was run again after reaching the
+            zone limit ("stop raised" and/or "zone limit lifted").
     """
     directory, photoionisation_index = os.path.split(
         model_path(cloudy_dir, model)
@@ -525,7 +538,7 @@ def run_model(cloudy_dir, model, executable, extensions, stop_at=None):
     ):
         floor = cosmic_ray_floor(directory, photoionisation_index, executable)
         if floor is None:
-            return "failed", "crashed", "its cosmic ray floor run failed"
+            return "failed", "crashed", "its cosmic ray floor run failed", []
         write_cosmic_ray_stop(directory, photoionisation_index, floor)
     # Imported here: it imports synthesizer, which the watcher (using this
     # module's iteration) shouldn't wait for
@@ -540,6 +553,7 @@ def run_model(cloudy_dir, model, executable, extensions, stop_at=None):
     # lifted if it had not reached the edge
     path = os.path.join(directory, photoionisation_index)
     raised = lifted = False
+    reruns = []
     while True:
         process = subprocess.Popen(
             [
@@ -557,7 +571,7 @@ def run_model(cloudy_dir, model, executable, extensions, stop_at=None):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
-            return "stopped", None, "stopped at the time limit"
+            return "stopped", None, "stopped at the time limit", reruns
         outcome, reason = cloudy_outcome(path, extensions)
         if (
             outcome != "unintended"
@@ -575,6 +589,7 @@ def run_model(cloudy_dir, model, executable, extensions, stop_at=None):
         if left <= MAX_IONISING_LEFT and not raised:
             set_stop(directory, photoionisation_index, floor)
             raised = True
+            reruns.append("stop raised")
 
         # Photons left: the nebula is deeper than the default zone limit
         elif left > MAX_IONISING_LEFT and not lifted:
@@ -586,15 +601,17 @@ def run_model(cloudy_dir, model, executable, extensions, stop_at=None):
             with open(path + ".in", "w") as file:
                 file.writelines(lines)
             lifted = True
+            reruns.append("zone limit lifted")
         else:
             break
     # Killed from outside (SIGKILL: e.g. out of memory): not its physics
     if process.returncode == -signal.SIGKILL:
-        return "error", None, "killed by SIGKILL (e.g. out of memory)"
+        return "error", None, "killed by SIGKILL (e.g. out of memory)", reruns
     # Crashed on a signal of its own (e.g. a segfault), whatever it left
     if process.returncode < 0:
         outcome, reason = "crashed", f"killed by signal {-process.returncode}"
-    return ("failed" if outcome == "crashed" else "done"), outcome, reason
+    result = "failed" if outcome == "crashed" else "done"
+    return result, outcome, reason, reruns
 
 
 def _describe(record):
@@ -613,6 +630,8 @@ def _describe(record):
         text += f" (attempt {record['attempt']})"
     if record["reason"]:
         text += f": {record['reason']}"
+    if record.get("reruns"):
+        text += f", run again with its {' and '.join(record['reruns'])}"
     if record["requeued"]:
         text += ", requeued"
     return f"{text} in {duration(record['seconds'])}"

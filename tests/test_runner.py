@@ -372,8 +372,10 @@ behaviour = next(
     None,
 )
 # A model's star-free twin only writes its overview (see FLOOR, the electron
-# fraction it settles at)
+# fraction it settles at), unless it is made to "fail"
 if j.endswith("_floor"):
+    if behaviour == "fail":
+        sys.exit(1)
     with open(j + ".ovr", "w") as file:
         file.write("#depth\\tTe\\tHtot\\thden\\teden\\n")
         floor = os.environ.get("FLOOR", "0.1")
@@ -728,13 +730,16 @@ def test_stop_is_raised_above_the_cosmic_ray_floor(tmp_path, monkeypatch):
     assert run_model(cloudy_dir, "0_0", executable, ["emergent_elin"])[1:] == (
         "unintended",
         "50% of the ionising photons left at the stop",
+        [],
     )
 
     # A run that reaches the zone limit beyond the nebula is run again with
     # its stop raised above the gas it ran into
     monkeypatch.setenv("FAKE_CLOUDY", json.dumps({"0_0": "runaway"}))
-    assert run_model(cloudy_dir, "0_0", executable, ["emergent_elin"])[1] == (
-        "clean"
+    assert run_model(cloudy_dir, "0_0", executable, ["emergent_elin"])[1:] == (
+        "clean",
+        None,
+        ["stop raised"],
     )
     with open(os.path.join(cloudy_dir, "0", "0.in")) as file:
         stops = [ln for ln in file if ln.startswith("stop efrac")]
@@ -743,8 +748,10 @@ def test_stop_is_raised_above_the_cosmic_ray_floor(tmp_path, monkeypatch):
     # A run stopped by the zone limit with ionising photons left has that
     # limit lifted, and is run once more
     monkeypatch.setenv("FAKE_CLOUDY", json.dumps({"0_0": "deep"}))
-    assert run_model(cloudy_dir, "0_0", executable, ["emergent_elin"])[1] == (
-        "clean"
+    assert run_model(cloudy_dir, "0_0", executable, ["emergent_elin"])[1:] == (
+        "clean",
+        None,
+        ["zone limit lifted"],
     )
     with open(os.path.join(cloudy_dir, "0", "0.in")) as file:
         assert "set nend" not in file.read()
@@ -765,7 +772,20 @@ def test_stop_is_raised_above_the_cosmic_ray_floor(tmp_path, monkeypatch):
         "failed",
         "crashed",
         "its cosmic ray floor run failed",
+        [],
     )
+
+    # A model whose twin crashes takes the floor another model's twin
+    # measured for the same gas
+    monkeypatch.setenv("FLOOR", "0.1")
+    monkeypatch.setenv("FAKE_CLOUDY", json.dumps({"0_0_floor": "fail"}))
+    for name in ("0", "1"):
+        Path(cloudy_dir, "0", name + "_floor.in").write_text("hden 1 log\n")
+    assert set_cosmic_ray_stops(cloudy_dir, section.cloudy["executable"]) == (
+        2,
+        2,
+    )
+    assert not list(Path(cloudy_dir).glob("*/*_floor.in"))
 
 
 def test_workers_stop_claiming_at_their_deadline(tmp_path, monkeypatch):
