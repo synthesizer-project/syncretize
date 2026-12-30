@@ -444,7 +444,8 @@ def set_cosmic_ray_stops(cloudy_dir, executable):
 
     The floor only depends on the gas (its abundances, grains and density),
     not on the star, so models share it: each distinct star-free twin is
-    run once (see ``cosmic_ray_floor``) and kept in the lookup table
+    run once (see ``cosmic_ray_floor``), as many at once as this process
+    has cores, and kept in the lookup table
     ``<cloudy_dir>/cosmic_ray_floors.json``, keyed by the twin's input.
     Each model's ``stop efrac`` command is then rewritten (see
     ``cosmic_ray_stop``) and its twin's input removed, which marks it done.
@@ -468,42 +469,71 @@ def set_cosmic_ray_stops(cloudy_dir, executable):
     if os.path.exists(table_path):
         with open(table_path) as file:
             table = json.load(file)
-    n_set = n_run = 0
-    crashed = []
+    # Twins differ only in the file their overview is saved to, so the
+    # rest of a twin's input says which gas its model has
+    gases = {}
     for twin in sorted(glob.glob(os.path.join(cloudy_dir, "*", "*_floor.in"))):
-        directory, name = os.path.split(twin[: -len("_floor.in")])
-
-        # Twins differ only in the file their overview is saved to
         with open(twin) as file:
             text = "".join(ln for ln in file if not ln.startswith("save"))
-        key = hashlib.sha1(text.encode()).hexdigest()
-        if key not in table:
-            # A Cloudy that cannot be started here is left to the workers,
-            # which measure the floor of any model still with its twin
-            try:
-                floor = cosmic_ray_floor(directory, name, executable)
-            except OSError:
-                break
-            n_run += 1
-            if floor is None:
-                log.info(f"Star-free Cloudy run {n_run} ({twin}) crashed")
-                crashed.append((directory, name, key))
-                continue
-            table[key] = floor
+        gases.setdefault(hashlib.sha1(text.encode()).hexdigest(), []).append(
+            os.path.split(twin[: -len("_floor.in")])
+        )
+
+    def measure(models):
+        """Measure the floor of one gas, from the first twin that finishes.
+
+        Args:
+            models (list of tuple)
+                The directory and input name of each model with this gas.
+
+        Returns:
+            (float, int)
+                The electron fraction (None when every twin crashed), and
+                how many twins ran.
+        """
+        for n_run, (directory, name) in enumerate(models, 1):
+            floor = cosmic_ray_floor(directory, name, executable)
+            twin = os.path.join(directory, name + "_floor.in")
 
             # These runs are the slow part of setting up, so each is logged
-            log.info(
-                f"Star-free Cloudy run {n_run} ({twin}): cosmic rays alone "
-                f"give an electron fraction of {floor:.4g}"
-            )
-        write_cosmic_ray_stop(directory, name, table[key])
-        n_set += 1
+            if floor is not None:
+                log.info(
+                    f"Star-free Cloudy run ({twin}): cosmic rays alone give "
+                    f"an electron fraction of {floor:.4g}"
+                )
+                return floor, n_run
+            log.info(f"Star-free Cloudy run ({twin}) crashed")
+        return None, len(models)
 
-    # A crashed twin's gas may have been measured by a later twin
-    for directory, name, key in crashed:
+    # Each gas not yet in the table is measured, as many at once as this
+    # process has cores
+    cores = (
+        len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 1
+    )
+    with ThreadPoolExecutor(cores) as pool:
+        futures = {
+            key: pool.submit(measure, models)
+            for key, models in gases.items()
+            if key not in table
+        }
+    n_set = n_run = 0
+    for key, future in futures.items():
+        # A Cloudy that cannot be started here is left to the workers,
+        # which measure the floor of any model still with its twin
+        try:
+            floor, n = future.result()
+        except OSError:
+            continue
+        n_run += n
+        if floor is not None:
+            table[key] = floor
+
+    # Every model of a measured gas has its stop set
+    for key, models in gases.items():
         if key in table:
-            write_cosmic_ray_stop(directory, name, table[key])
-            n_set += 1
+            for directory, name in models:
+                write_cosmic_ray_stop(directory, name, table[key])
+                n_set += 1
     with open(table_path, "w") as file:
         json.dump(table, file, indent=1)
     return n_set, n_run

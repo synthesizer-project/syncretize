@@ -226,7 +226,8 @@ the ambient gas to its zone limit. So when a model has ``cosmic_rays`` and
 ``stop_efrac``, setting up first runs a star-free copy of each distinct gas
 (its abundances, grains and density) held at 10\ :sup:`4` K, a few seconds
 each, to measure the electron fraction cosmic rays alone give it. These are
-kept in ``cosmic_ray_floors.json`` beside the Cloudy inputs. Each model's
+kept in ``cosmic_ray_floors.json`` beside the Cloudy inputs. They run as many
+at once as the start job has cores (``Run.incident.cores``). Each model's
 stop is then the larger of ``stop_efrac`` and the electron fraction at
 which the star ionises hydrogen as fast as the cosmic rays do.
 
