@@ -486,9 +486,16 @@ def set_cosmic_ray_stops(cloudy_dir, executable):
                 break
             n_run += 1
             if floor is None:
+                log.info(f"Star-free Cloudy run {n_run} ({twin}) crashed")
                 crashed.append((directory, name, key))
                 continue
             table[key] = floor
+
+            # These runs are the slow part of setting up, so each is logged
+            log.info(
+                f"Star-free Cloudy run {n_run} ({twin}): cosmic rays alone "
+                f"give an electron fraction of {floor:.4g}"
+            )
         write_cosmic_ray_stop(directory, name, table[key])
         n_set += 1
 

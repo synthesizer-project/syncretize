@@ -22,6 +22,7 @@ run together, each write their own file in state/.
 """
 
 import functools
+import glob
 import json
 import os
 import socket
@@ -476,6 +477,11 @@ class Section(Stages):
                 The directory holding the Cloudy inputs.
         """
         start = time.monotonic()
+        if glob.glob(os.path.join(cloudy_dir, "*", "*_floor.in")):
+            log.info(
+                "Measuring the cosmic ray floor of each distinct gas with a "
+                "star-free Cloudy run (logged as each finishes)"
+            )
         n_set, n_run = set_cosmic_ray_stops(
             cloudy_dir, self.cloudy["executable"]
         )
